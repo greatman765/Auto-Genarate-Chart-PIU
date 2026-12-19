@@ -53,11 +53,6 @@ Lưu ý: "Chỉ cần kết nối mạng lúc cài thư viện. Sau khi cài xon
 
 - Drop Skills, "Skill Drop", mặc định: Không tích, "tự dùng chế độ MIX".
   Chọn kỹ năng bung riêng ở đoạn Drop, "phần mở bài và Verse luôn giữ đều để làm nóng chân". Có thể tích kết hợp nhiều ô cùng lúc:
-  - Run & Stair: Luồng chạy tam giác, vòng cung mượt qua nút tâm.
-  - Drill & Jack: Chuỗi drill dồn nhịp 6 đến 8 nốt và mini-jack dứt khoát.
-  - Bracket & Jump: Kẹp 2 nút 1 chân qua tâm và Jump đa dạng.
-  - Longnote: Giữ cây Hold dài kết hợp dậm chân còn lại và chuỗi Hold nối đuôi.
-
 - Gimmick, mặc định: Standard Andamiro.
   Hiệu ứng tốc độ, ẩn hiện nhẹ kiểu máy arcade. Chọn Off nếu muốn chơi thuần không hiệu ứng.
 
