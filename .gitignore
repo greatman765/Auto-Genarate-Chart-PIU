@@ -1,0 +1,43 @@
+﻿# Python caches & virtualenvs
+__pycache__/
+*.py[cod]
+*$py.class
+*.egg-info/
+.pytest_cache/
+.venv/
+venv/
+env/
+build/
+dist/
+
+# API keys & secrets (NEVER commit!)
+assets/config/ai_keys.json
+assets/config/gemini_key.json
+.env
+*.key
+*.pem
+
+# Generated charts, previews, audio & logs
+output/
+samples/
+*.mp3
+*.ogg
+*.wav
+*.flac
+*.aac
+*.m4a
+error_traceback.log
+*.log
+
+# Local scratch, backups & editor/agent state
+backups/
+dataset_cache/
+*.npz
+scratch/
+opencode.json
+.opencode/
+.vscode/
+.idea/
+assets/patterns/backup_before_pumpsanity/
+.DS_Store
+Thumbs.db

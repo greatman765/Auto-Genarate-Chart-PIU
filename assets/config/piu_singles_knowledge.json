@@ -1,0 +1,182 @@
+{
+  "meta": {
+    "version": "1.0",
+    "mode": "pump-single",
+    "panels": {
+      "0": "DL (Down-Left / 7)",
+      "1": "UL (Up-Left / 1)",
+      "2": "C (Center / 5)",
+      "3": "UR (Up-Right / 9)",
+      "4": "DR (Down-Right / 3)"
+    },
+    "sources": [
+      "Pump It Up XX & Phoenix Official Singles Charting Standards",
+      "5-Panel Stepmaking Theory (Flow, Body Orientation, Ergonomics)",
+      "Community Advanced Tech Guides (Crossovers, Twists, Brackets, Footswitches)"
+    ]
+  },
+  "anatomical_brackets": [
+    [0, 2],
+    [1, 2],
+    [2, 3],
+    [2, 4]
+  ],
+  "difficulty_tiers": [
+    {
+      "min_meter": 1,
+      "max_meter": 5,
+      "tier_name": "Absolute Beginner (S1-S5)",
+      "max_subdivision": "1/4",
+      "allow_16th_stream": false,
+      "allow_crossovers": false,
+      "allow_twists": false,
+      "allow_brackets": false,
+      "allow_footswitches": false,
+      "allow_jacks": false,
+      "max_consecutive_stream_measures": 0,
+      "guidelines": [
+        "Chỉ dùng nốt đơn nhịp 1/4 hoặc 1/2, ưu tiên 4 góc ngoài và hạn chế bước lắt léo qua tâm.",
+        "Tuyệt đối không dùng jump, bracket, jack, twist hay stream 1/8, 1/16."
+      ]
+    },
+    {
+      "min_meter": 6,
+      "max_meter": 9,
+      "tier_name": "Intermediate Entry (S6-S9)",
+      "max_subdivision": "1/8",
+      "allow_16th_stream": false,
+      "allow_crossovers": true,
+      "allow_twists": false,
+      "allow_brackets": false,
+      "allow_footswitches": false,
+      "allow_jacks": false,
+      "max_consecutive_stream_measures": 2,
+      "guidelines": [
+        "Bắt đầu giới thiệu nhịp 1/8 ngắn (2-4 nốt) và jump cơ bản ở phách mạnh.",
+        "Giới thiệu crossover nhẹ đầu tiên đi qua Center (panel 2) để tập chuyển trọng tâm."
+      ]
+    },
+    {
+      "min_meter": 10,
+      "max_meter": 12,
+      "tier_name": "Mid-Level Transition (S10-S12)",
+      "max_subdivision": "1/8",
+      "allow_16th_stream": false,
+      "allow_crossovers": true,
+      "allow_twists": true,
+      "allow_brackets": false,
+      "allow_footswitches": false,
+      "allow_jacks": true,
+      "max_consecutive_stream_measures": 2,
+      "guidelines": [
+        "8th runs liên tục mượt mà, bắt đầu có light twists tự nhiên (xoay hông < 135 độ).",
+        "Giữ luân phiên chân Trái/Phải chặt chẽ; chưa dùng bracket 1 chân."
+      ]
+    },
+    {
+      "min_meter": 13,
+      "max_meter": 15,
+      "tier_name": "Advanced Gateway / Skull Border (S13-S15)",
+      "max_subdivision": "1/16",
+      "allow_16th_stream": true,
+      "allow_crossovers": true,
+      "allow_twists": true,
+      "allow_brackets": true,
+      "allow_footswitches": false,
+      "allow_jacks": true,
+      "max_consecutive_stream_measures": 3,
+      "guidelines": [
+        "Xuất hiện 16th bursts ngắn và M-Run / W-Run đi qua 5 panel (0-1-2-3-4-3-2-1-0).",
+        "Bắt đầu dùng Half-Twist (~180 độ), Tap-Hold (1 chân trụ hold, 1 chân dẫm quanh pad), Minijacks và Bracket sơ khai (0+1, 3+4, 0+2, 2+4)."
+      ]
+    },
+    {
+      "min_meter": 16,
+      "max_meter": 17,
+      "tier_name": "High-Tech & Stamina Builder (S16-S17)",
+      "max_subdivision": "1/16",
+      "allow_16th_stream": true,
+      "allow_crossovers": true,
+      "allow_twists": true,
+      "allow_brackets": true,
+      "allow_footswitches": true,
+      "allow_jacks": true,
+      "max_consecutive_stream_measures": 4,
+      "guidelines": [
+        "16th runs dài hơn (2-4 measures) kết hợp Corner Twists / Pendulums (lắc hông qua lại 2 góc trên/dưới).",
+        "Cho phép Footswitch (đảo 2 chân liên tiếp trên cùng 1 panel ở nhịp vừa) và Candles (chuỗi chéo góc chuẩn xác)."
+      ]
+    },
+    {
+      "min_meter": 18,
+      "max_meter": 19,
+      "tier_name": "Expert Stamina & Twist Wall (S18-S19)",
+      "max_subdivision": "1/16",
+      "allow_16th_stream": true,
+      "allow_crossovers": true,
+      "allow_twists": true,
+      "allow_brackets": true,
+      "allow_footswitches": true,
+      "allow_jacks": true,
+      "max_consecutive_stream_measures": 4,
+      "guidelines": [
+        "16th runs dày kết hợp Continuous Twists và Bracket-Runs ngắn có kiểm soát.",
+        "Bắt buộc thiết kế Hold hồi máu trước Drop và xen kẽ nhịp thở sau tối đa 4 measures stream để tránh sập thể lực.",
+        "Cấm gãy sống lưng (spine-snapping): mọi cú đảo chiều twist 180 độ phải đi qua cầu nối Center (panel 2)."
+      ]
+    },
+    {
+      "min_meter": 20,
+      "max_meter": 22,
+      "tier_name": "Super Expert / Pre-Boss (S20-S22)",
+      "max_subdivision": "1/16",
+      "allow_16th_stream": true,
+      "allow_crossovers": true,
+      "allow_twists": true,
+      "allow_brackets": true,
+      "allow_footswitches": true,
+      "allow_jacks": true,
+      "max_consecutive_stream_measures": 4,
+      "guidelines": [
+        "High-BPM 16th stairs, Side-switching, Bracket-Drills và Tap-Holds phức tạp.",
+        "Ưu tiên tối ưu chuyển động bar-play, giữ ergonomic flow mượt dù mật độ nốt cao."
+      ]
+    },
+    {
+      "min_meter": 23,
+      "max_meter": 26,
+      "tier_name": "Master / Boss Tier (S23+)",
+      "max_subdivision": "1/16",
+      "allow_16th_stream": true,
+      "allow_crossovers": true,
+      "allow_twists": true,
+      "allow_brackets": true,
+      "allow_footswitches": true,
+      "allow_jacks": true,
+      "max_consecutive_stream_measures": 6,
+      "guidelines": [
+        "Tốc độ cực hạn với 16th hip-twisting bursts, bracket runs dày và chuyển hướng liên tục.",
+        "Vẫn phải tuân thủ tuyệt đối 0 double-step vô lý và chỉ dùng bracket hợp giải phẫu bàn chân."
+      ]
+    }
+  ],
+  "pattern_taxonomy": {
+    "M_RUN": "Zig-zag 5 panel dạng chữ M (0-1-2-3-4-3-2-1-0), luân phiên chân tự nhiên.",
+    "W_RUN": "Zig-zag đảo ngược dạng chữ W, tạo thế xoay hông đối xứng.",
+    "CANDLE": "Chuỗi bước thẳng hoặc chéo góc dứt khoát (ví dụ 0-1-2 hoặc 4-3-2), đòi hỏi đặt chân chuẩn xác.",
+    "PENDULUM": "Đảo chân qua lại như con lắc ở hai góc trên (1-3) hoặc hai góc dưới (0-4) qua trục Center (2).",
+    "CROSSOVER": "Bước chéo chân qua thân người (chân trái bước sang phải hoặc ngược lại) để giữ nhịp luân phiên tự nhiên.",
+    "HALF_TWIST": "Xoay hông và vai khoảng 180 độ theo hướng mũi tên rồi mở lại về phía trước.",
+    "FULL_TWIST": "Xoay hông liên tục hoặc xoay tròn hoàn chỉnh theo chuỗi mũi tên dài ở level cao.",
+    "FOOTSWITCH": "Đảo 2 chân Trái <-> Phải liên tiếp trên cùng một panel ở tốc độ vừa-nhanh thay cho double-step.",
+    "BRACKET": "Dùng gót và mũi của CÙNG MỘT BÀN CHÂN để nhấn đồng thời 2 panel kề nhau (chỉ hợp lệ với 0+1, 0+2, 1+2, 2+3, 2+4, 3+4).",
+    "TAP_HOLD": "Giữ chắc 1 chân trụ trên nốt Hold trong khi chân còn lại bước các nốt tap quanh những panel trống."
+  },
+  "anti_patterns": [
+    "SPINE_SNAPPING: Cấm xoay gắt 180 độ từ twist trái sang twist phải ngay lập tức mà thiếu bước đệm trung tâm (panel 2).",
+    "PRETZEL_LOCK: Cấm khóa chéo hai chân vào thế không thể rút chân ra cho nốt kế tiếp.",
+    "UNINTENDED_DOUBLE_STEP: Cấm ép cùng một chân dẫm 2 nốt liên tiếp khác panel ở tốc độ 1/8 hoặc 1/16.",
+    "HOLD_TRAP: Khi 1 chân đang giữ Hold, tuyệt đối không rải stream 16th trên chính panel đang giữ hoặc ép chân kia vắt chéo góc hẹp.",
+    "NON_ANATOMICAL_BRACKET: Cấm gán 2 panel chéo xa (0+3, 0+4, 1+3, 1+4) làm bracket 1 chân."
+  ]
+}

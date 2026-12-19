@@ -1,0 +1,976 @@
+{
+  "meta": {
+    "source_root": "D:\\PumpSanity\\PumpSanity\\Songs",
+    "style": "pump-single",
+    "level_range": "S15-S23",
+    "valid_packs": 25,
+    "ssc_files_scanned": 2571,
+    "charts_parsed": 5993,
+    "charts_time_distorted": 1283,
+    "charts_used": 4710,
+    "excluded_dirs": [
+      "61.ITG STAMINA 2nd",
+      "CuaTao",
+      "KOKO",
+      "Klpop",
+      "Mysterious Variety",
+      "PIU NX Indonesia (NXI)",
+      "Pump Vietnam",
+      "Pump it Up Canada",
+      "UmaSteps",
+      "V.4.2.0"
+    ],
+    "generated_at": "2026-11-22T10:35:31",
+    "total_runs": 119122,
+    "official_arcade_packs_only": true,
+    "target_packs_count": 17,
+    "excluded_packs": [
+      "04",
+      "14",
+      "15",
+      "16",
+      "42",
+      "61",
+      "62",
+      "99"
+    ]
+  },
+  "levels": {
+    "S15": {
+      "1/8": {
+        "runs": 6742,
+        "len_mean": 8.481,
+        "len_p50": 6.0,
+        "len_p90": 33,
+        "len_max": 69,
+        "alternation_ratio": 0.8719,
+        "crossovers_mean": 2.1307,
+        "top_sequences": [
+          {
+            "seq": "4,2,3,1",
+            "count": 52
+          },
+          {
+            "seq": "0,2,1,3",
+            "count": 44
+          },
+          {
+            "seq": "3,2,4,0",
+            "count": 36
+          },
+          {
+            "seq": "1,2,0,3",
+            "count": 34
+          },
+          {
+            "seq": "1,3,2,4",
+            "count": 33
+          },
+          {
+            "seq": "1,2,0,4",
+            "count": 31
+          },
+          {
+            "seq": "2,0,4,2",
+            "count": 31
+          },
+          {
+            "seq": "3,2,4,1",
+            "count": 30
+          },
+          {
+            "seq": "0,4,2,3",
+            "count": 30
+          },
+          {
+            "seq": "4,0,2,1",
+            "count": 27
+          }
+        ]
+      },
+      "1/16": {
+        "runs": 8057,
+        "len_mean": 9.139,
+        "len_p50": 5,
+        "len_p90": 61,
+        "len_max": 126,
+        "alternation_ratio": 0.9153,
+        "crossovers_mean": 2.3347,
+        "top_sequences": [
+          {
+            "seq": "0,2,0,2,0",
+            "count": 59
+          },
+          {
+            "seq": "2,3,2,3",
+            "count": 58
+          },
+          {
+            "seq": "2,1,2,1",
+            "count": 53
+          },
+          {
+            "seq": "2,3,1,2",
+            "count": 51
+          },
+          {
+            "seq": "4,2,4,2,4",
+            "count": 50
+          },
+          {
+            "seq": "1,2,1,2,1",
+            "count": 49
+          },
+          {
+            "seq": "2,1,3,2",
+            "count": 49
+          },
+          {
+            "seq": "2,0,2,1",
+            "count": 44
+          },
+          {
+            "seq": "2,4,2,3",
+            "count": 43
+          },
+          {
+            "seq": "3,2,3,2,3",
+            "count": 42
+          }
+        ]
+      }
+    },
+    "S16": {
+      "1/8": {
+        "runs": 6485,
+        "len_mean": 8.636,
+        "len_p50": 6,
+        "len_p90": 24,
+        "len_max": 59,
+        "alternation_ratio": 0.8552,
+        "crossovers_mean": 2.072,
+        "top_sequences": [
+          {
+            "seq": "0,2,1,3",
+            "count": 48
+          },
+          {
+            "seq": "4,2,3,1",
+            "count": 41
+          },
+          {
+            "seq": "3,2,4,1",
+            "count": 40
+          },
+          {
+            "seq": "1,2,0,3",
+            "count": 38
+          },
+          {
+            "seq": "2,0,4,2",
+            "count": 37
+          },
+          {
+            "seq": "1,3,2,4",
+            "count": 37
+          },
+          {
+            "seq": "2,3,1,2",
+            "count": 30
+          },
+          {
+            "seq": "0,4,2,3",
+            "count": 30
+          },
+          {
+            "seq": "2,4,0,2",
+            "count": 29
+          },
+          {
+            "seq": "4,2,3,0",
+            "count": 28
+          }
+        ]
+      },
+      "1/16": {
+        "runs": 9302,
+        "len_mean": 10.417,
+        "len_p50": 6.0,
+        "len_p90": 77,
+        "len_max": 129,
+        "alternation_ratio": 0.912,
+        "crossovers_mean": 2.5028,
+        "top_sequences": [
+          {
+            "seq": "2,3,1,2",
+            "count": 62
+          },
+          {
+            "seq": "2,1,3,2",
+            "count": 58
+          },
+          {
+            "seq": "1,2,0,4",
+            "count": 52
+          },
+          {
+            "seq": "3,1,2,0",
+            "count": 48
+          },
+          {
+            "seq": "4,2,4,2,4",
+            "count": 47
+          },
+          {
+            "seq": "1,3,2,4,0",
+            "count": 45
+          },
+          {
+            "seq": "3,2,4,0",
+            "count": 42
+          },
+          {
+            "seq": "0,2,1,3",
+            "count": 42
+          },
+          {
+            "seq": "0,2,0,2,0",
+            "count": 41
+          },
+          {
+            "seq": "2,0,2,0",
+            "count": 40
+          }
+        ]
+      }
+    },
+    "S17": {
+      "1/8": {
+        "runs": 7441,
+        "len_mean": 8.052,
+        "len_p50": 6,
+        "len_p90": 27,
+        "len_max": 64,
+        "alternation_ratio": 0.8248,
+        "crossovers_mean": 1.93,
+        "top_sequences": [
+          {
+            "seq": "1,2,0,4",
+            "count": 44
+          },
+          {
+            "seq": "1,3,2,4",
+            "count": 39
+          },
+          {
+            "seq": "1,2,0,3",
+            "count": 38
+          },
+          {
+            "seq": "3,2,4,0",
+            "count": 37
+          },
+          {
+            "seq": "4,2,3,1",
+            "count": 36
+          },
+          {
+            "seq": "3,2,4,1",
+            "count": 36
+          },
+          {
+            "seq": "2,0,4,2",
+            "count": 36
+          },
+          {
+            "seq": "2,1,3,2",
+            "count": 35
+          },
+          {
+            "seq": "0,2,1,3",
+            "count": 33
+          },
+          {
+            "seq": "0,4,2,3",
+            "count": 32
+          }
+        ]
+      },
+      "1/16": {
+        "runs": 12137,
+        "len_mean": 14.985,
+        "len_p50": 6,
+        "len_p90": 105,
+        "len_max": 161,
+        "alternation_ratio": 0.8781,
+        "crossovers_mean": 4.488,
+        "top_sequences": [
+          {
+            "seq": "0,2,1,3",
+            "count": 58
+          },
+          {
+            "seq": "3,1,2,0",
+            "count": 57
+          },
+          {
+            "seq": "3,2,4,0",
+            "count": 56
+          },
+          {
+            "seq": "2,1,2,0",
+            "count": 56
+          },
+          {
+            "seq": "2,3,1,2",
+            "count": 53
+          },
+          {
+            "seq": "2,1,3,2",
+            "count": 51
+          },
+          {
+            "seq": "1,2,0,4",
+            "count": 51
+          },
+          {
+            "seq": "2,0,2,0",
+            "count": 50
+          },
+          {
+            "seq": "2,1,2,1",
+            "count": 49
+          },
+          {
+            "seq": "2,4,2,3",
+            "count": 48
+          }
+        ]
+      }
+    },
+    "S18": {
+      "1/8": {
+        "runs": 5986,
+        "len_mean": 8.413,
+        "len_p50": 6.0,
+        "len_p90": 24,
+        "len_max": 58,
+        "alternation_ratio": 0.8238,
+        "crossovers_mean": 2.0737,
+        "top_sequences": [
+          {
+            "seq": "1,2,0,4",
+            "count": 44
+          },
+          {
+            "seq": "0,2,1,3",
+            "count": 42
+          },
+          {
+            "seq": "3,2,4,0",
+            "count": 33
+          },
+          {
+            "seq": "4,1,2,0",
+            "count": 29
+          },
+          {
+            "seq": "3,1,2,0",
+            "count": 28
+          },
+          {
+            "seq": "1,2,0,3",
+            "count": 27
+          },
+          {
+            "seq": "2,1,3,2",
+            "count": 26
+          },
+          {
+            "seq": "4,2,3,0",
+            "count": 26
+          },
+          {
+            "seq": "1,3,2,4",
+            "count": 26
+          },
+          {
+            "seq": "0,4,2,3",
+            "count": 25
+          }
+        ]
+      },
+      "1/16": {
+        "runs": 10833,
+        "len_mean": 13.863,
+        "len_p50": 7,
+        "len_p90": 125,
+        "len_max": 193,
+        "alternation_ratio": 0.8862,
+        "crossovers_mean": 3.686,
+        "top_sequences": [
+          {
+            "seq": "2,4,2,4",
+            "count": 52
+          },
+          {
+            "seq": "0,2,1,3",
+            "count": 48
+          },
+          {
+            "seq": "2,3,2,4",
+            "count": 47
+          },
+          {
+            "seq": "2,3,1,2",
+            "count": 46
+          },
+          {
+            "seq": "0,1,2,3",
+            "count": 46
+          },
+          {
+            "seq": "3,2,4,0",
+            "count": 44
+          },
+          {
+            "seq": "2,4,2,3",
+            "count": 44
+          },
+          {
+            "seq": "3,1,2,0,4",
+            "count": 43
+          },
+          {
+            "seq": "2,4,0,2",
+            "count": 42
+          },
+          {
+            "seq": "2,1,3,2",
+            "count": 42
+          }
+        ]
+      }
+    },
+    "S19": {
+      "1/8": {
+        "runs": 4987,
+        "len_mean": 8.395,
+        "len_p50": 6,
+        "len_p90": 24,
+        "len_max": 64,
+        "alternation_ratio": 0.7669,
+        "crossovers_mean": 2.08,
+        "top_sequences": [
+          {
+            "seq": "4,2,3,1",
+            "count": 33
+          },
+          {
+            "seq": "1,2,0,3",
+            "count": 29
+          },
+          {
+            "seq": "3,2,4,1",
+            "count": 28
+          },
+          {
+            "seq": "0,2,1,3",
+            "count": 27
+          },
+          {
+            "seq": "4,0,2,1",
+            "count": 26
+          },
+          {
+            "seq": "1,2,0,4",
+            "count": 23
+          },
+          {
+            "seq": "3,1,2,0",
+            "count": 22
+          },
+          {
+            "seq": "3,2,4,0",
+            "count": 22
+          },
+          {
+            "seq": "0,4,2,3",
+            "count": 20
+          },
+          {
+            "seq": "1,2,3,1",
+            "count": 19
+          }
+        ]
+      },
+      "1/16": {
+        "runs": 9541,
+        "len_mean": 12.26,
+        "len_p50": 7,
+        "len_p90": 129,
+        "len_max": 256,
+        "alternation_ratio": 0.8518,
+        "crossovers_mean": 2.6021,
+        "top_sequences": [
+          {
+            "seq": "2,1,3,2",
+            "count": 50
+          },
+          {
+            "seq": "2,3,1,2",
+            "count": 47
+          },
+          {
+            "seq": "1,3,2,4",
+            "count": 44
+          },
+          {
+            "seq": "3,1,2,0",
+            "count": 42
+          },
+          {
+            "seq": "0,4,2,3",
+            "count": 39
+          },
+          {
+            "seq": "2,3,2,4",
+            "count": 39
+          },
+          {
+            "seq": "1,2,0,4",
+            "count": 38
+          },
+          {
+            "seq": "2,4,0,2,1",
+            "count": 35
+          },
+          {
+            "seq": "1,3,2,4,0",
+            "count": 34
+          },
+          {
+            "seq": "4,0,2,1",
+            "count": 33
+          }
+        ]
+      }
+    },
+    "S20": {
+      "1/8": {
+        "runs": 3542,
+        "len_mean": 8.541,
+        "len_p50": 6.0,
+        "len_p90": 24,
+        "len_max": 56,
+        "alternation_ratio": 0.747,
+        "crossovers_mean": 1.9407,
+        "top_sequences": [
+          {
+            "seq": "4,3,2,1",
+            "count": 26
+          },
+          {
+            "seq": "0,1,2,3",
+            "count": 23
+          },
+          {
+            "seq": "4,2,3,1",
+            "count": 22
+          },
+          {
+            "seq": "0,2,1,3",
+            "count": 20
+          },
+          {
+            "seq": "2,2,2,2",
+            "count": 18
+          },
+          {
+            "seq": "0,4,2,3",
+            "count": 15
+          },
+          {
+            "seq": "2,4,0,2,1",
+            "count": 15
+          },
+          {
+            "seq": "3,2,4,0",
+            "count": 14
+          },
+          {
+            "seq": "3,1,2,0",
+            "count": 14
+          },
+          {
+            "seq": "3,2,1,0",
+            "count": 13
+          }
+        ]
+      },
+      "1/16": {
+        "runs": 7740,
+        "len_mean": 12.386,
+        "len_p50": 7.0,
+        "len_p90": 129,
+        "len_max": 241,
+        "alternation_ratio": 0.8096,
+        "crossovers_mean": 2.5231,
+        "top_sequences": [
+          {
+            "seq": "2,1,2,0",
+            "count": 39
+          },
+          {
+            "seq": "2,3,1,2",
+            "count": 38
+          },
+          {
+            "seq": "1,3,2,4",
+            "count": 37
+          },
+          {
+            "seq": "2,3,2,4",
+            "count": 36
+          },
+          {
+            "seq": "1,2,3,4",
+            "count": 32
+          },
+          {
+            "seq": "3,1,2,0",
+            "count": 31
+          },
+          {
+            "seq": "2,1,3,2",
+            "count": 27
+          },
+          {
+            "seq": "2,4,3,2",
+            "count": 27
+          },
+          {
+            "seq": "3,2,3,2,4",
+            "count": 27
+          },
+          {
+            "seq": "4,3,2,1,3",
+            "count": 26
+          }
+        ]
+      }
+    },
+    "S21": {
+      "1/8": {
+        "runs": 3803,
+        "len_mean": 8.071,
+        "len_p50": 6,
+        "len_p90": 24,
+        "len_max": 56,
+        "alternation_ratio": 0.7184,
+        "crossovers_mean": 1.9458,
+        "top_sequences": [
+          {
+            "seq": "0,2,1,3",
+            "count": 24
+          },
+          {
+            "seq": "1,2,0,3",
+            "count": 16
+          },
+          {
+            "seq": "0,3,2,4",
+            "count": 16
+          },
+          {
+            "seq": "1,2,0,4",
+            "count": 16
+          },
+          {
+            "seq": "2,3,1,2",
+            "count": 16
+          },
+          {
+            "seq": "3,2,4,0",
+            "count": 15
+          },
+          {
+            "seq": "0,4,2,3",
+            "count": 13
+          },
+          {
+            "seq": "0,1,2,3,1",
+            "count": 13
+          },
+          {
+            "seq": "4,1,2,0",
+            "count": 13
+          },
+          {
+            "seq": "4,2,3,1",
+            "count": 13
+          }
+        ]
+      },
+      "1/16": {
+        "runs": 8448,
+        "len_mean": 13.164,
+        "len_p50": 7.0,
+        "len_p90": 9999.0,
+        "len_max": 9999.0,
+        "alternation_ratio": 0.8088,
+        "crossovers_mean": 2.9339,
+        "top_sequences": [
+          {
+            "seq": "4,3,2,1,0",
+            "count": 36
+          },
+          {
+            "seq": "0,2,0,2,0",
+            "count": 34
+          },
+          {
+            "seq": "4,0,2,1",
+            "count": 33
+          },
+          {
+            "seq": "1,2,0,4",
+            "count": 32
+          },
+          {
+            "seq": "0,1,2,3,4",
+            "count": 31
+          },
+          {
+            "seq": "3,2,3,2,3",
+            "count": 31
+          },
+          {
+            "seq": "1,2,1,2,1",
+            "count": 31
+          },
+          {
+            "seq": "3,2,1,0",
+            "count": 30
+          },
+          {
+            "seq": "1,2,0,3",
+            "count": 30
+          },
+          {
+            "seq": "2,3,2,3",
+            "count": 29
+          }
+        ]
+      }
+    },
+    "S22": {
+      "1/8": {
+        "runs": 2595,
+        "len_mean": 8.077,
+        "len_p50": 5,
+        "len_p90": 24,
+        "len_max": 62,
+        "alternation_ratio": 0.7268,
+        "crossovers_mean": 1.8674,
+        "top_sequences": [
+          {
+            "seq": "1,1,1,1",
+            "count": 23
+          },
+          {
+            "seq": "1,1,1,1,1",
+            "count": 23
+          },
+          {
+            "seq": "1,2,0,4",
+            "count": 14
+          },
+          {
+            "seq": "2,2,2,2",
+            "count": 14
+          },
+          {
+            "seq": "0,1,2,3",
+            "count": 13
+          },
+          {
+            "seq": "3,2,4,1",
+            "count": 13
+          },
+          {
+            "seq": "3,1,2,0",
+            "count": 13
+          },
+          {
+            "seq": "0,2,1,3",
+            "count": 13
+          },
+          {
+            "seq": "2,1,3,2",
+            "count": 12
+          },
+          {
+            "seq": "0,0,0,0,0,0",
+            "count": 12
+          }
+        ]
+      },
+      "1/16": {
+        "runs": 5972,
+        "len_mean": 15.009,
+        "len_p50": 7.0,
+        "len_p90": 9999.0,
+        "len_max": 9999.0,
+        "alternation_ratio": 0.7956,
+        "crossovers_mean": 2.9967,
+        "top_sequences": [
+          {
+            "seq": "0,2,1,3",
+            "count": 42
+          },
+          {
+            "seq": "2,3,2,4",
+            "count": 31
+          },
+          {
+            "seq": "2,0,2,1",
+            "count": 28
+          },
+          {
+            "seq": "3,2,1,0",
+            "count": 25
+          },
+          {
+            "seq": "3,2,4,3,2",
+            "count": 25
+          },
+          {
+            "seq": "1,3,2,4",
+            "count": 24
+          },
+          {
+            "seq": "3,2,4,0",
+            "count": 23
+          },
+          {
+            "seq": "2,4,2,3",
+            "count": 23
+          },
+          {
+            "seq": "3,1,2,0",
+            "count": 22
+          },
+          {
+            "seq": "4,2,3,1",
+            "count": 22
+          }
+        ]
+      }
+    },
+    "S23": {
+      "1/8": {
+        "runs": 1538,
+        "len_mean": 8.596,
+        "len_p50": 6.0,
+        "len_p90": 29,
+        "len_max": 64,
+        "alternation_ratio": 0.6181,
+        "crossovers_mean": 2.1619,
+        "top_sequences": [
+          {
+            "seq": "2,2,2,2,2,2,2,2",
+            "count": 10
+          },
+          {
+            "seq": "0,2,1,3",
+            "count": 10
+          },
+          {
+            "seq": "0,0,0,0",
+            "count": 8
+          },
+          {
+            "seq": "2,4,0,2",
+            "count": 8
+          },
+          {
+            "seq": "4,0,2,1",
+            "count": 8
+          },
+          {
+            "seq": "2,1,3,2",
+            "count": 7
+          },
+          {
+            "seq": "2,2,2,2,2,2",
+            "count": 7
+          },
+          {
+            "seq": "3,0,2,1,4,1,3,0",
+            "count": 6
+          },
+          {
+            "seq": "4,0,3,1",
+            "count": 6
+          },
+          {
+            "seq": "3,0,2,1",
+            "count": 6
+          }
+        ]
+      },
+      "1/16": {
+        "runs": 3973,
+        "len_mean": 16.428,
+        "len_p50": 7,
+        "len_p90": 9999.0,
+        "len_max": 9999.0,
+        "alternation_ratio": 0.718,
+        "crossovers_mean": 3.5822,
+        "top_sequences": [
+          {
+            "seq": "3,1,2,0",
+            "count": 34
+          },
+          {
+            "seq": "0,2,1,3",
+            "count": 28
+          },
+          {
+            "seq": "1,3,2,4",
+            "count": 23
+          },
+          {
+            "seq": "4,2,3,1",
+            "count": 19
+          },
+          {
+            "seq": "2,3,1,2",
+            "count": 19
+          },
+          {
+            "seq": "0,3,2,4",
+            "count": 19
+          },
+          {
+            "seq": "3,2,4,0",
+            "count": 16
+          },
+          {
+            "seq": "4,3,2,1",
+            "count": 16
+          },
+          {
+            "seq": "2,1,2,0",
+            "count": 16
+          },
+          {
+            "seq": "1,2,0,4",
+            "count": 15
+          }
+        ]
+      }
+    }
+  }
+}

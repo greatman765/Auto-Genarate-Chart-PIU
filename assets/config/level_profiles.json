@@ -1,0 +1,453 @@
+{
+  "S8": {
+    "target_nps": 1.8,
+    "max_nps": 3.0,
+    "allowed_subdivisions": [
+      4
+    ],
+    "subdivision_weights": {
+      "4": 1.0
+    },
+    "allow_twists": false,
+    "allow_brackets": false,
+    "allow_jacks": false,
+    "allow_hold_conflicts": false,
+    "max_jump_density": 0.02,
+    "max_stream_length": 4,
+    "allowed_patterns": [
+      "Runs-4",
+      "Stairs",
+      "Holds"
+    ]
+  },
+  "S9": {
+    "target_nps": 2.2,
+    "max_nps": 3.5,
+    "allowed_subdivisions": [
+      4,
+      8
+    ],
+    "subdivision_weights": {
+      "4": 0.9,
+      "8": 0.1
+    },
+    "allow_twists": false,
+    "allow_brackets": false,
+    "allow_jacks": false,
+    "allow_hold_conflicts": false,
+    "max_jump_density": 0.03,
+    "max_stream_length": 4,
+    "allowed_patterns": [
+      "Runs-4",
+      "Stairs",
+      "Holds"
+    ]
+  },
+  "S10": {
+    "target_nps": 2.6,
+    "max_nps": 4.0,
+    "allowed_subdivisions": [
+      4,
+      8
+    ],
+    "subdivision_weights": {
+      "4": 0.85,
+      "8": 0.15
+    },
+    "allow_twists": false,
+    "allow_brackets": false,
+    "allow_jacks": false,
+    "allow_hold_conflicts": false,
+    "max_jump_density": 0.04,
+    "max_stream_length": 4,
+    "allowed_patterns": [
+      "Runs-4",
+      "Stairs",
+      "Holds"
+    ]
+  },
+  "S11": {
+    "target_nps": 3.1,
+    "max_nps": 4.6,
+    "allowed_subdivisions": [
+      4,
+      8
+    ],
+    "subdivision_weights": {
+      "4": 0.7,
+      "8": 0.3
+    },
+    "allow_twists": false,
+    "allow_brackets": false,
+    "allow_jacks": false,
+    "allow_hold_conflicts": false,
+    "max_jump_density": 0.06,
+    "max_stream_length": 8,
+    "allowed_patterns": [
+      "Runs-4",
+      "Runs-6",
+      "Stairs",
+      "Holds",
+      "Jumps"
+    ]
+  },
+  "S12": {
+    "target_nps": 3.6,
+    "max_nps": 5.2,
+    "allowed_subdivisions": [
+      4,
+      8
+    ],
+    "subdivision_weights": {
+      "4": 0.5,
+      "8": 0.5
+    },
+    "allow_twists": false,
+    "allow_brackets": false,
+    "allow_jacks": false,
+    "allow_hold_conflicts": false,
+    "max_jump_density": 0.08,
+    "max_stream_length": 12,
+    "allowed_patterns": [
+      "Runs-4",
+      "Runs-6",
+      "Runs-8",
+      "Stairs",
+      "Holds",
+      "Jumps"
+    ]
+  },
+  "S13": {
+    "target_nps": 4.2,
+    "max_nps": 5.9,
+    "allowed_subdivisions": [
+      4,
+      8,
+      16
+    ],
+    "subdivision_weights": {
+      "4": 0.35,
+      "8": 0.6,
+      "16": 0.05
+    },
+    "allow_twists": false,
+    "allow_brackets": false,
+    "allow_jacks": false,
+    "allow_hold_conflicts": false,
+    "max_jump_density": 0.1,
+    "max_stream_length": 12,
+    "allowed_patterns": [
+      "Runs-4",
+      "Runs-6",
+      "Runs-8",
+      "Stairs",
+      "Holds",
+      "Jumps"
+    ]
+  },
+  "S14": {
+    "target_nps": 4.8,
+    "max_nps": 6.5,
+    "allowed_subdivisions": [
+      4,
+      8,
+      16
+    ],
+    "subdivision_weights": {
+      "4": 0.2,
+      "8": 0.7,
+      "16": 0.1
+    },
+    "allow_twists": true,
+    "twist_probability": 0.1,
+    "allow_brackets": false,
+    "allow_jacks": false,
+    "allow_hold_conflicts": false,
+    "max_jump_density": 0.12,
+    "max_stream_length": 16,
+    "allowed_patterns": [
+      "Runs-6",
+      "Runs-8",
+      "Runs-12",
+      "Stairs",
+      "Twists",
+      "Holds",
+      "Jumps"
+    ]
+  },
+  "S15": {
+    "target_nps": 5.5,
+    "max_nps": 7.4,
+    "allowed_subdivisions": [
+      8,
+      16
+    ],
+    "subdivision_weights": {
+      "8": 0.76,
+      "16": 0.24
+    },
+    "allow_twists": true,
+    "twist_probability": 0.16,
+    "allow_brackets": false,
+    "allow_jacks": false,
+    "allow_hold_conflicts": false,
+    "max_jump_density": 0.10,
+    "max_stream_length": 20,
+    "allowed_patterns": [
+      "Runs-8",
+      "Runs-4",
+      "Stairs",
+      "Twists",
+      "Holds",
+      "Jumps"
+    ]
+  },
+  "S16": {
+    "target_nps": 6.2,
+    "max_nps": 8.5,
+    "allowed_subdivisions": [
+      8,
+      16
+    ],
+    "subdivision_weights": {
+      "8": 0.58,
+      "16": 0.42
+    },
+    "allow_twists": true,
+    "twist_probability": 0.24,
+    "allow_brackets": false,
+    "allow_jacks": true,
+    "allow_hold_conflicts": false,
+    "max_jump_density": 0.12,
+    "max_stream_length": 32,
+    "allowed_patterns": [
+      "Runs-8",
+      "Runs-12",
+      "Runs-16",
+      "Stairs",
+      "Twists",
+      "Drills",
+      "Jacks",
+      "Holds",
+      "Jumps"
+    ]
+  },
+  "S17": {
+    "target_nps": 6.7,
+    "max_nps": 9.2,
+    "allowed_subdivisions": [
+      8,
+      16
+    ],
+    "subdivision_weights": {
+      "8": 0.45,
+      "16": 0.55
+    },
+    "allow_twists": true,
+    "twist_probability": 0.28,
+    "allow_brackets": false,
+    "allow_jacks": true,
+    "allow_hold_conflicts": false,
+    "max_jump_density": 0.12,
+    "max_stream_length": 36,
+    "allowed_patterns": [
+      "Runs-8",
+      "Runs-12",
+      "Runs-16",
+      "Stairs",
+      "Twists",
+      "Drills",
+      "Jacks",
+      "Holds",
+      "Jumps"
+    ]
+  },
+  "S18": {
+    "target_nps": 7.2,
+    "max_nps": 9.6,
+    "allowed_subdivisions": [
+      8,
+      16
+    ],
+    "subdivision_weights": {
+      "8": 0.35,
+      "16": 0.65
+    },
+    "allow_twists": true,
+    "twist_probability": 0.35,
+    "allow_brackets": true,
+    "bracket_probability": 0.08,
+    "allow_jacks": true,
+    "allow_hold_conflicts": false,
+    "max_jump_density": 0.14,
+    "max_stream_length": 48,
+    "allowed_patterns": [
+      "Runs-8",
+      "Runs-12",
+      "Runs-16",
+      "Stairs",
+      "Twists",
+      "Drills",
+      "Jacks",
+      "Brackets",
+      "Holds",
+      "Jumps"
+    ]
+  },
+  "S19": {
+    "target_nps": 7.7,
+    "max_nps": 10.4,
+    "allowed_subdivisions": [
+      8,
+      16
+    ],
+    "subdivision_weights": {
+      "8": 0.25,
+      "16": 0.75
+    },
+    "allow_twists": true,
+    "twist_probability": 0.42,
+    "allow_brackets": true,
+    "bracket_probability": 0.12,
+    "allow_jacks": true,
+    "allow_hold_conflicts": false,
+    "max_jump_density": 0.14,
+    "max_stream_length": 64,
+    "allowed_patterns": [
+      "Runs-8",
+      "Runs-12",
+      "Runs-16",
+      "Stairs",
+      "Twists",
+      "Drills",
+      "Jacks",
+      "Brackets",
+      "Holds",
+      "Jumps"
+    ]
+  },
+  "S20": {
+    "target_nps": 8.4,
+    "max_nps": 11.2,
+    "allowed_subdivisions": [
+      8,
+      16
+    ],
+    "subdivision_weights": {
+      "8": 0.18,
+      "16": 0.82
+    },
+    "allow_twists": true,
+    "twist_probability": 0.48,
+    "allow_brackets": true,
+    "bracket_probability": 0.16,
+    "allow_jacks": true,
+    "allow_hold_conflicts": true,
+    "max_jump_density": 0.16,
+    "max_stream_length": 80,
+    "allowed_patterns": [
+      "Runs-16",
+      "Runs-12",
+      "Runs-8",
+      "Stairs",
+      "Twists",
+      "Drills",
+      "Jacks",
+      "Brackets",
+      "Holds",
+      "Jumps"
+    ]
+  },
+  "S21": {
+    "target_nps": 9.0,
+    "max_nps": 12.0,
+    "allowed_subdivisions": [
+      8,
+      16
+    ],
+    "subdivision_weights": {
+      "8": 0.12,
+      "16": 0.88
+    },
+    "allow_twists": true,
+    "twist_probability": 0.52,
+    "allow_brackets": true,
+    "bracket_probability": 0.2,
+    "allow_jacks": true,
+    "allow_hold_conflicts": true,
+    "max_jump_density": 0.18,
+    "max_stream_length": 96,
+    "allowed_patterns": [
+      "Runs-16",
+      "Runs-12",
+      "Stairs",
+      "Twists",
+      "Drills",
+      "Jacks",
+      "Brackets",
+      "Hold-Conflicts",
+      "Jumps"
+    ]
+  },
+  "S22": {
+    "target_nps": 9.7,
+    "max_nps": 12.8,
+    "allowed_subdivisions": [
+      8,
+      16
+    ],
+    "subdivision_weights": {
+      "8": 0.08,
+      "16": 0.92
+    },
+    "allow_twists": true,
+    "twist_probability": 0.58,
+    "allow_brackets": true,
+    "bracket_probability": 0.25,
+    "allow_jacks": true,
+    "allow_hold_conflicts": true,
+    "max_jump_density": 0.2,
+    "max_stream_length": 120,
+    "allowed_patterns": [
+      "Runs-16",
+      "Runs-12",
+      "Stairs",
+      "Twists",
+      "Drills",
+      "Jacks",
+      "Brackets",
+      "Hold-Conflicts",
+      "Jumps"
+    ]
+  },
+  "S23": {
+    "target_nps": 10.4,
+    "max_nps": 13.6,
+    "allowed_subdivisions": [
+      8,
+      16
+    ],
+    "subdivision_weights": {
+      "8": 0.05,
+      "16": 0.95
+    },
+    "allow_twists": true,
+    "twist_probability": 0.65,
+    "allow_brackets": true,
+    "bracket_probability": 0.3,
+    "allow_jacks": true,
+    "allow_hold_conflicts": true,
+    "max_jump_density": 0.22,
+    "max_stream_length": 144,
+    "allowed_patterns": [
+      "Runs-16",
+      "Stairs",
+      "Twists",
+      "Drills",
+      "Jacks",
+      "Brackets",
+      "Hold-Conflicts",
+      "Jumps"
+    ]
+  }
+}
