@@ -1256,7 +1256,8 @@ class HumanDancerSimulator:
             event_map_preview = event_map
 
         # Xuất trang Timeline Preview sạch (tương thích 100% với bản TimelineViewer đã khôi phục)
-        out_root = os.path.abspath(os.path.join(os.path.dirname(__file__), "..", "output", "preview"))
+        from src.app_paths import app_path
+        out_root = app_path("output", "preview")
         os.makedirs(out_root, exist_ok=True)
         safe_name = "".join(c for c in title if c.isalnum() or c in (" ", "_", "-")).strip() or "ssc_check"
         preview_html_path = os.path.join(out_root, f"{safe_name}_dancer_check.html")

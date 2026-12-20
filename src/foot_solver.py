@@ -3,14 +3,12 @@ import json
 import math
 import os
 from typing import Tuple, Optional, Set, List, Dict
+from src.app_paths import resource_path
 from src.foot_state import FootState, BodyOrientation, MovementFamily, FootTraceEvent
 from src.timing import PiecewiseTimingMap
 
 
-_MATRIX_PATH = os.path.join(
-    os.path.dirname(os.path.abspath(__file__)), "..", "assets", "config",
-    "foot_transition_matrix.json"
-)
+_MATRIX_PATH = resource_path("assets", "config", "foot_transition_matrix.json")
 
 
 @functools.lru_cache(maxsize=1)

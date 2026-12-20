@@ -13,6 +13,7 @@ import json
 import requests
 from typing import List, Optional, Callable, Dict, Any
 
+from src.app_paths import app_path
 from src.gemini_director import GeminiChartDirector, GeminiPhraseDirective
 from src.genre_manager import MusicGenre
 from src.piu_knowledge import build_ai_knowledge_block
@@ -66,9 +67,7 @@ PROVIDER_NAMES = list(AI_PROVIDERS.keys())
 #  LƯU / NẠP API KEY ĐA PROVIDER
 # ═══════════════════════════════════════════════════════════════
 
-_KEYS_PATH = os.path.abspath(
-    os.path.join(os.path.dirname(__file__), "..", "assets", "config", "ai_keys.json")
-)
+_KEYS_PATH = app_path("assets", "config", "ai_keys.json")
 
 
 def load_all_keys() -> Dict[str, str]:

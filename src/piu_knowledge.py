@@ -9,9 +9,9 @@ import json
 import functools
 from typing import Dict, Any, Tuple, FrozenSet
 
-_KNOWLEDGE_PATH = os.path.abspath(
-    os.path.join(os.path.dirname(__file__), "..", "assets", "config", "piu_singles_knowledge.json")
-)
+from src.app_paths import resource_path
+
+_KNOWLEDGE_PATH = resource_path("assets", "config", "piu_singles_knowledge.json")
 
 # 4 cặp panel chạm góc qua nút tâm (2=⏹) hợp giải phẫu bàn chân chuẩn thảm Pump It Up thật:
 # (DL+C, UL+C, C+UR, C+DR). Cặp cùng cột dọc (0,1) và (3,4) có tấm inox ~28cm ở giữa -> KHÔNG phải Bracket 1 chân!

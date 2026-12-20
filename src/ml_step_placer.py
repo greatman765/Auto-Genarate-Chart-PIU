@@ -9,6 +9,8 @@ os.environ.setdefault("MKL_NUM_THREADS", "4")
 import torch
 import torch.nn as nn
 
+from src.app_paths import resource_path
+
 torch.set_num_threads(4)
 
 
@@ -217,12 +219,8 @@ class MLStepPlacer:
     ``MultiStepPlacerNet`` chỉ bổ sung panel/foot/dir, KHÔNG thay thế grid probs
     mà pattern_selector.py / section_planner.py đang tiêu thụ.
     """
-    DEFAULT_MODEL_PATH = os.path.abspath(
-        os.path.join(os.path.dirname(__file__), "..", "assets", "models", "step_placer_micro.pt")
-    )
-    MULTI_MODEL_PATH = os.path.abspath(
-        os.path.join(os.path.dirname(__file__), "..", "assets", "models", "step_placer_multi.pt")
-    )
+    DEFAULT_MODEL_PATH = resource_path("assets", "models", "step_placer_micro.pt")
+    MULTI_MODEL_PATH = resource_path("assets", "models", "step_placer_multi.pt")
 
     def __init__(self, model_path: Optional[str] = None):
         self.model_path = model_path or self.DEFAULT_MODEL_PATH

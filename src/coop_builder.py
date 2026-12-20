@@ -16,6 +16,7 @@ Chuyển đổi bản đồ nốt Pump-Single (5 panel: 0..4) sang 10 panel (P1/
 """
 
 import math
+import numpy as np
 from typing import Any, Dict, List, Optional, Set, Tuple
 
 
@@ -734,6 +735,9 @@ class CoopX2Builder:
         music_genre: str = "EXPLOSIVE_EDM",
         drop_measures: Optional[List[int]] = None,
         coop_difficulty_tier: str = "AUTO",
+        audio_path: Optional[str] = None,
+        timing_map: Optional[Any] = None,
+        log_fn: Optional[Any] = None,
     ) -> Tuple[Dict[float, Dict[int, str]], Dict[float, Dict[int, str]]]:
         """Chuyển đổi single_event_map (5-panel) thành (p1_map, p2_map) 10-panel chuẩn Andamiro."""
         p1_map: Dict[float, Dict[int, str]] = {}
@@ -851,6 +855,67 @@ class CoopX2Builder:
         for lane, hb in open_single_holds.items():
             hold_spans.append((hb, max_beat + 4.0, lane))
 
+        # 1b. Nạp Co-op x2 Transformer AI (train từ 321 chart Co-op chính hãng trên Colab) nếu có file audio + model
+        coop_ai_phrase_pref: Dict[int, str] = {}   # p_idx -> "X_MIRROR" | "POINT_MIRROR" | "UNISON"
+        coop_ai_cross_score: Dict[int, float] = {} # p_idx -> xu hướng đổi bên / đi cầu giữa
+        coop_ai_hold_lane_l: Dict[int, int] = {}   # m_idx -> lane Hold nghỉ ưa thích bên trái (0..4)
+        coop_ai_hold_lane_r: Dict[int, int] = {}   # m_idx -> lane Hold nghỉ ưa thích bên phải (5..9)
+        if audio_path and timing_map is not None and sorted_beats:
+            try:
+                from src.step_transformer import PIUCoopAdvisor, build_event_feature_matrix
+                coop_adv = PIUCoopAdvisor(ctx_len=48)
+                if coop_adv.is_ready:
+                    c_feats = build_event_feature_matrix(sorted_beats, timing_map, audio_path, 15)
+                    # Quét mẫu nhanh (tối đa 160 điểm phân đều theo khuôn) để suy luận bố cục Co-op x2 siêu nhẹ trên CPU (~0.3s!)
+                    hist_p1: List[int] = []
+                    hist_p2: List[int] = []
+                    phrase_votes: Dict[int, Dict[str, float]] = {}
+                    step_stride = max(1, len(sorted_beats) // 160)
+                    for idx_c in range(0, len(sorted_beats), step_stride):
+                        res_ai = coop_adv.predict_next_pair_logprobs(hist_p1, hist_p2, c_feats, idx_c)
+                        if res_ai is None:
+                            continue
+                        lp1, lp2 = res_ai
+                        p1_pr = np.exp(lp1)
+                        p2_pr = np.exp(lp2)
+                        b_c = sorted_beats[idx_c]
+                        m_c = int(b_c // 4.0)
+                        p_c = m_c // 4
+
+                        # Đo xác suất đối xứng gương (p2 == 9 - p1) vs song song (p2 == p1 + 5) vs cầu giữa {3,4,5,6}
+                        mir_sc = sum(float(p1_pr[1 + ln] * p2_pr[1 + (9 - ln)]) for ln in range(5))
+                        uni_sc = sum(float(p1_pr[1 + ln] * p2_pr[1 + (ln + 5)]) for ln in range(5))
+                        pm_sc = sum(float(p1_pr[1 + ln] * p2_pr[1 + (9 - (4 - ln))]) for ln in range(5))
+                        crs_sc = float(p1_pr[4] + p1_pr[5] + p1_pr[6] + p1_pr[7] + p2_pr[4] + p2_pr[5] + p2_pr[6] + p2_pr[7])
+
+                        pv = phrase_votes.setdefault(p_c, {"X_MIRROR": 0.0, "UNISON": 0.0, "POINT_MIRROR": 0.0, "CROSS": 0.0, "N": 0.0})
+                        pv["X_MIRROR"] += mir_sc
+                        pv["UNISON"] += uni_sc
+                        pv["POINT_MIRROR"] += pm_sc
+                        pv["CROSS"] += crs_sc
+                        pv["N"] += 1.0
+
+                        # Chọn ô Hold nghỉ ưa thích từ đầu ra Hold Head (11..20) của AI trên nửa trái (0..4) & nửa phải (5..9)
+                        h_l = int(np.argmax(lp1[11:16]))
+                        h_r = 5 + int(np.argmax(lp2[16:21]))
+                        coop_ai_hold_lane_l[m_c] = h_l
+                        coop_ai_hold_lane_r[m_c] = h_r
+
+                        hist_p1.append(int(np.argmax(lp1)))
+                        hist_p2.append(int(np.argmax(lp2)))
+
+                    for p_k, pv in phrase_votes.items():
+                        n_v = max(1.0, pv["N"])
+                        coop_ai_cross_score[p_k] = pv["CROSS"] / n_v
+                        best_st = max(("X_MIRROR", "POINT_MIRROR", "UNISON"), key=lambda k: pv[k])
+                        coop_ai_phrase_pref[p_k] = best_st
+                    if log_fn:
+                        log_fn(
+                            f"[CO-OP AI] Đã nạp Co-op x2 Transformer (321 chart chính hãng) định hướng đội hình & Hold nghỉ cho {len(phrase_votes)} câu nhạc!"
+                        )
+            except Exception:
+                pass
+
         # 2. Lập lịch bố cục đội hình chuẩn Andamiro theo từng phrase 4 khuôn:
         # Kết hợp hài hòa 3 phong cách đối xứng (UNISON, X_MIRROR đối xứng gương trục dọc, POINT_MIRROR đối xứng tâm)
         # cùng nhịp đổi bên tự nhiên (không spam đổi chỗ liên tục giữa stream 1/16).
@@ -878,8 +943,11 @@ class CoopX2Builder:
                 if p_idx == 0 or all_quiet or (p_idx % 4 == 0 and not crosses_start):
                     style = prev_style if crosses_start else "UNISON"
                 elif not crosses_start:
-                    # Luân phiên X_MIRROR (đối xứng gương cực đẹp) ở RAMP/chẵn & POINT_MIRROR ở CLIMAX
-                    if (not has_climax and p_idx % 2 == 1) or (p_idx % 4 == 2):
+                    # Ưu tiên gợi ý đội hình thật từ Co-op x2 Transformer (nếu đã nạp), luân phiên tránh lặp 3 câu giống hệt nhau
+                    ai_pref = coop_ai_phrase_pref.get(p_idx)
+                    if ai_pref in ("X_MIRROR", "POINT_MIRROR", "UNISON") and not (ai_pref == prev_style and p_idx >= 2 and phrase_style.get(p_idx - 2) == ai_pref):
+                        style = ai_pref
+                    elif (not has_climax and p_idx % 2 == 1) or (p_idx % 4 == 2):
                         style = "X_MIRROR"
                     else:
                         style = "POINT_MIRROR"
@@ -889,8 +957,9 @@ class CoopX2Builder:
             phrase_style[p_idx] = style
             prev_style = style
 
+            ai_wants_swap = coop_ai_cross_score.get(p_idx, 0.0) >= 0.42
             if (
-                style == "UNISON"
+                (style == "UNISON" or ai_wants_swap)
                 and (p_end - p_start == 4)
                 and (p_end < eff_measures)
                 and (p_idx >= 1)
@@ -935,6 +1004,12 @@ class CoopX2Builder:
                 p1_ln, p2_ln = cls._map_base_lanes(ln, pad_right, is_mirror=is_xm, point_mirror=(is_pm or is_relay_p1 or is_relay_p2))
                 target_p1 = None if is_relay_p2 else p1_ln
                 target_p2 = None if is_relay_p1 else p2_ln
+                # Không bao giờ ghi đè đuôi Hold '3' vừa đóng trên cùng lane & cùng beat
+                # (tránh hở Hold vĩnh viễn khi đổi kiểu ánh xạ ở ranh giới khuôn nhạc!)
+                if target_p1 is not None and p1_r.get(target_p1) == "3":
+                    target_p1 = None
+                if target_p2 is not None and p2_r.get(target_p2) == "3":
+                    target_p2 = None
 
                 if ch == "2":
                     if target_p1 is not None and (target_p1 in active_p1_lanes):
@@ -953,9 +1028,9 @@ class CoopX2Builder:
                     p2_r[target_p2] = ch
 
             if p1_r:
-                p1_map[b_val] = p1_r
+                p1_map.setdefault(b_val, {}).update(p1_r)
             if p2_r:
-                p2_map[b_val] = p2_r
+                p2_map.setdefault(b_val, {}).update(p2_r)
             t1 = {ln for ln, c in p1_r.items() if c in ("1", "2")}
             t2 = {ln for ln, c in p2_r.items() if c in ("1", "2")}
             return t1, t2
@@ -1037,9 +1112,10 @@ class CoopX2Builder:
                 eff_style = style_loc if style_loc in ("POINT_MIRROR", "X_MIRROR", "UNISON") else "POINT_MIRROR"
             m_beats = beats_by_measure.get(m, [])
 
-            # Anchor Hold nhẹ cho người đang nghỉ ở đầu chu kỳ 2 khuôn WARMUP/COOLDOWN (khi không có hold mở)
+            # Anchor Hold tĩnh cho người đang nghỉ ở đầu chu kỳ 2 khuôn nghỉ (WARMUP / COOLDOWN / BREAKDOWN)
+            # -> đảm bảo khi 1 người đang chơi, người còn lại luôn có nút Hold dài đứng yên đúng chất Co-op x2!
             if (
-                m_role in ("WARMUP", "COOLDOWN")
+                m_role in ("WARMUP", "COOLDOWN", "BREAKDOWN")
                 and (m % 2 == 0)
                 and m_beats
                 and not active_single_map
@@ -1049,17 +1125,31 @@ class CoopX2Builder:
                 anchor_start = float(m * 4.0)
                 if prev_tap_b is not None and (anchor_start - prev_tap_b) <= 0.50:
                     anchor_start = round(anchor_start + 1.0, 4)
-                anchor_end = round(anchor_start + 2.0, 4)
-                if eff_style == "RELAY_P1" and not active_p2_lanes:
-                    anchor_ln = 2 if cur_p1_right else 7  # Center của pad P2 đang đứng
-                    if anchor_start not in p2_map and anchor_end not in p2_map:
-                        p2_map[anchor_start] = {anchor_ln: "2"}
-                        p2_map[anchor_end] = {anchor_ln: "3"}
-                elif eff_style == "RELAY_P2" and not active_p1_lanes:
-                    anchor_ln = 7 if cur_p1_right else 2  # Center của pad P1 đang đứng
-                    if anchor_start not in p1_map and anchor_end not in p1_map:
-                        p1_map[anchor_start] = {anchor_ln: "2"}
-                        p1_map[anchor_end] = {anchor_ln: "3"}
+                # Khóa chặt anchor_end nằm gọn trong khuôn m (cách đầu khuôn m+1 ít nhất 0.5 beat)
+                # để không bao giờ bị ghi đè mất đuôi '3' sang khuôn kế tiếp!
+                anchor_end = min(
+                    round(anchor_start + (2.5 if m_role == "BREAKDOWN" else 2.0), 4),
+                    round(float(m * 4.0) + 3.5, 4),
+                )
+                if anchor_end - anchor_start >= 1.5:
+                    if eff_style == "RELAY_P1" and not active_p2_lanes:
+                        anchor_ln = coop_ai_hold_lane_l.get(m, 2) if cur_p1_right else coop_ai_hold_lane_r.get(m, 7)
+                        if cur_p1_right and not (0 <= anchor_ln <= 4):
+                            anchor_ln = 2
+                        elif (not cur_p1_right) and not (5 <= anchor_ln <= 9):
+                            anchor_ln = 7
+                        if anchor_start not in p2_map and anchor_end not in p2_map:
+                            p2_map[anchor_start] = {anchor_ln: "2"}
+                            p2_map[anchor_end] = {anchor_ln: "3"}
+                    elif eff_style == "RELAY_P2" and not active_p1_lanes:
+                        anchor_ln = coop_ai_hold_lane_r.get(m, 7) if cur_p1_right else coop_ai_hold_lane_l.get(m, 2)
+                        if cur_p1_right and not (5 <= anchor_ln <= 9):
+                            anchor_ln = 7
+                        elif (not cur_p1_right) and not (0 <= anchor_ln <= 4):
+                            anchor_ln = 2
+                        if anchor_start not in p1_map and anchor_end not in p1_map:
+                            p1_map[anchor_start] = {anchor_ln: "2"}
+                            p1_map[anchor_end] = {anchor_ln: "3"}
 
             if m in swap_windows:
                 _, w_s, w_e, bridge_beats = swap_windows[m]

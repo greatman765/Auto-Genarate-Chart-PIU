@@ -8,11 +8,12 @@ import time
 import queue
 from collections import Counter
 from dataclasses import dataclass, asdict
-from typing import Optional, List, Dict, Any
+from typing import Optional, List, Dict, Any, Tuple
 import tkinter as tk
 from tkinter import filedialog, messagebox, ttk
 import numpy as np
 
+from src.app_paths import app_path, resource_path
 from src.audio_analysis import AudioAnalyzer
 from src.timing import PiecewiseTimingMap
 from src.section_planner import SectionPlanner
@@ -31,6 +32,7 @@ from src.ssc_writer import SSCWriter
 from src.pattern_selector import PatternSelector, PatternSelectionError
 from src.chart_validator import ChartValidator, ChartValidationError
 from src.human_dancer_sim import HumanDancerSimulator
+from src.foot_solver import FootSolver
 from src.foot_state import FootState, FootTraceEvent
 from src.report import ReportGenerator
 from src.genre_manager import MusicGenreDetector, MusicGenre, SkillFocus, SKILL_FOCUS_PROFILES
@@ -67,6 +69,9 @@ class GenerationJobConfig:
     ddc_beat_snap: bool = True
     beat_sync_mode: str = "DDC"
     skill_focus: str = "MIX"
+    detect_multi_bpm: bool = False
+    enable_speed_shift: bool = False
+    andamiro_marathon: bool = False
 
 
 class PumpChartGenGUI:
@@ -82,6 +87,7 @@ class PumpChartGenGUI:
             "sec_timing": " 2. Timing ",
             "lbl_bpm": "BPM:",
             "chk_auto_bpm": "Auto BPM",
+            "chk_multi_bpm": "Multi-BPM",
             "lbl_offset": "Offset:",
             "chk_auto_offset": "Auto Offset",
             "sec_chart": " 3. Gameplay Settings ",
@@ -120,6 +126,8 @@ class PumpChartGenGUI:
                 "Heavy (+ Fake / Attack)",
             ],
             "chk_beat_pulse": "Beat Bounce",
+            "chk_speed_shift": "Speed Shift",
+            "chk_marathon": "Marathon",
             "lbl_beat_sync": "Beat Sync:",
             "beat_sync_values": [
                 "DDC Neural Beat-Sync (Default)",
@@ -159,6 +167,7 @@ class PumpChartGenGUI:
             "sec_timing": " 2. Timing ",
             "lbl_bpm": "BPM:",
             "chk_auto_bpm": "Tự động BPM",
+            "chk_multi_bpm": "Đa BPM",
             "lbl_offset": "Offset:",
             "chk_auto_offset": "Tự động Offset",
             "sec_chart": " 3. Thiết Lập Lối Chơi ",
@@ -197,6 +206,8 @@ class PumpChartGenGUI:
                 "Nặng (+ Fake / Attack)",
             ],
             "chk_beat_pulse": "Nảy theo Beat",
+            "chk_speed_shift": "Đổi Tốc Độ",
+            "chk_marathon": "Marathon",
             "lbl_beat_sync": "Bắt Beat:",
             "beat_sync_values": [
                 "Bắt Beat DDC (Mặc định)",
@@ -329,6 +340,10 @@ class PumpChartGenGUI:
         self.cb_auto_bpm = ttk.Checkbutton(r_t, text=self._t("chk_auto_bpm"), variable=self.chk_auto_bpm)
         self.cb_auto_bpm.pack(side="left", padx=6)
 
+        self.chk_multi_bpm = tk.BooleanVar(value=False)
+        self.cb_multi_bpm = ttk.Checkbutton(r_t, text=self._t("chk_multi_bpm"), variable=self.chk_multi_bpm)
+        self.cb_multi_bpm.pack(side="left", padx=4)
+
         self.lbl_offset = ttk.Label(r_t, text=self._t("lbl_offset"))
         self.lbl_offset.pack(side="left", padx=(10, 0))
         self.txt_offset = ttk.Entry(r_t, width=9)
@@ -394,6 +409,7 @@ class PumpChartGenGUI:
         )
         self.cmb_beat_sync.current(0)
         self.cmb_beat_sync.pack(side="left", padx=5)
+        self.cmb_beat_sync.bind("<<ComboboxSelected>>", self._on_beat_sync_changed)
 
         # Các biến ngầm giữ nguyên mặc định tối ưu (ẩn khỏi giao diện cho gọn mắt theo yêu cầu)
         self.chk_open_folder = tk.BooleanVar(value=True)
@@ -421,6 +437,22 @@ class PumpChartGenGUI:
             command=self._on_beat_pulse_toggled,
         )
         self.cb_beat_pulse.pack(side="left", padx=(14, 4))
+
+        self.chk_speed_shift = tk.BooleanVar(value=False)
+        self.cb_speed_shift = ttk.Checkbutton(
+            r_cfg3,
+            text=self._t("chk_speed_shift"),
+            variable=self.chk_speed_shift,
+        )
+        self.cb_speed_shift.pack(side="left", padx=(10, 4))
+
+        self.chk_marathon = tk.BooleanVar(value=False)
+        self.cb_marathon = ttk.Checkbutton(
+            r_cfg3,
+            text=self._t("chk_marathon"),
+            variable=self.chk_marathon,
+        )
+        self.cb_marathon.pack(side="left", padx=(10, 4))
 
         # Hàng chọn kết hợp nhiều Skill cho đoạn Drop (tích 0 ô = Mix tự động; tích 1-4 ô = bung skill đã chọn vào Drop!)
         r_cfg_sk = ttk.Frame(self.f_chart)
@@ -483,6 +515,7 @@ class PumpChartGenGUI:
 
         self._refresh_provider_ui()
         self._on_mode_changed()
+        self._on_beat_sync_changed()
 
         # Nút Tạo Chart Chính
         self.btn_gen = tk.Button(
@@ -535,6 +568,7 @@ class PumpChartGenGUI:
         self.f_timing.configure(text=self._t("sec_timing"))
         self.lbl_bpm.configure(text=self._t("lbl_bpm"))
         self.cb_auto_bpm.configure(text=self._t("chk_auto_bpm"))
+        self.cb_multi_bpm.configure(text=self._t("chk_multi_bpm"))
         self.lbl_offset.configure(text=self._t("lbl_offset"))
         self.cb_auto_offset.configure(text=self._t("chk_auto_offset"))
 
@@ -572,12 +606,15 @@ class PumpChartGenGUI:
         self.cmb_gimmick.configure(values=self._t("gimmick_values"))
         self.cmb_gimmick.current(min(gim_idx, len(self._t("gimmick_values")) - 1))
         self.cb_beat_pulse.configure(text=self._t("chk_beat_pulse"))
+        self.cb_speed_shift.configure(text=self._t("chk_speed_shift"))
+        self.cb_marathon.configure(text=self._t("chk_marathon"))
         self._on_beat_pulse_toggled()
 
         self.lbl_beat_sync.configure(text=self._t("lbl_beat_sync"))
         sync_idx = max(0, self.cmb_beat_sync.current())
         self.cmb_beat_sync.configure(values=self._t("beat_sync_values"))
         self.cmb_beat_sync.current(min(sync_idx, len(self._t("beat_sync_values")) - 1))
+        self._on_beat_sync_changed()
 
         self.f_ai.configure(text=self._t("sec_ai"))
         self.cb_use_ai.configure(text=self._t("chk_use_ai"))
@@ -620,6 +657,19 @@ class PumpChartGenGUI:
         """Khi tích Beat Pulse -> khóa dropdown Gimmick để rõ ràng đang dùng thuần giật nhạc theo Bass; bỏ tích -> dùng lại Gimmick thường."""
         try:
             self.cmb_gimmick.configure(state="disabled" if self.chk_beat_pulse.get() else "readonly")
+        except Exception:
+            pass
+
+    def _on_beat_sync_changed(self, event=None) -> None:
+        """Ô tích Marathon chỉ mở khi chọn Andamiro Pattern (và Single); chuyển về DDC sẽ tự tắt và vô hiệu hóa."""
+        try:
+            is_andamiro = (self.cmb_beat_sync.current() == 1)
+            is_single = (self.cmb_mode.current() == 0)
+            if is_andamiro and is_single:
+                self.cb_marathon.configure(state="normal")
+            else:
+                self.chk_marathon.set(False)
+                self.cb_marathon.configure(state="disabled")
         except Exception:
             pass
 
@@ -679,6 +729,7 @@ class PumpChartGenGUI:
             self.cmb_diff.configure(values=single_vals, state="readonly")
             self.cmb_diff.current(min(getattr(self, "_saved_single_idx", 8), len(single_vals) - 1))
             self.lbl_diff.configure(text=self._t("lbl_diff_single"), foreground="")
+        self._on_beat_sync_changed()
 
     def _save_ai_key(self):
         """Lưu API Key cho provider đang chọn."""
@@ -921,6 +972,9 @@ class PumpChartGenGUI:
             coop_difficulty_tier=coop_tier_val,
             beat_sync_mode=beat_sync_mode,
             skill_focus=skill_focus_val,
+            detect_multi_bpm=self.chk_multi_bpm.get(),
+            enable_speed_shift=self.chk_speed_shift.get(),
+            andamiro_marathon=(beat_sync_mode == "ANDAMIRO" and chart_mode == "single" and self.chk_marathon.get()),
         )
 
         self._gen_start_time = time.time()
@@ -1015,6 +1069,7 @@ class PumpChartGenGUI:
                 target_bpm=None if config.auto_detect_bpm else config.target_bpm,
                 log_fn=lambda s: self.msg_queue.put(("log", s)),
                 progress_cb=lambda p: self.msg_queue.put(("progress", p)),
+                detect_multi_bpm=bool(getattr(config, "detect_multi_bpm", False) and config.auto_detect_bpm),
             )
 
             final_bpm = features.detected_bpm if config.auto_detect_bpm else config.target_bpm
@@ -1023,10 +1078,16 @@ class PumpChartGenGUI:
 
             if config.ssc_bpms:
                 bpms_to_use = config.ssc_bpms
+            elif getattr(config, "detect_multi_bpm", False) and features.detected_bpms:
+                bpms_to_use = features.detected_bpms
             else:
                 bpms_to_use = [(0.0, final_bpm)]
 
-            self.msg_queue.put(("log", f"[TIMING] BPM xác nhận: {final_bpm:.2f} | Offset khóa Kick: {final_offset:.4f}s"))
+            if len(bpms_to_use) > 1:
+                bpm_range_str = f"{min(v for _, v in bpms_to_use):.1f}–{max(v for _, v in bpms_to_use):.1f} ({len(bpms_to_use)} mốc)"
+                self.msg_queue.put(("log", f"[TIMING | MULTI-BPM] BPM: {bpm_range_str} | Offset khóa Kick: {final_offset:.4f}s"))
+            else:
+                self.msg_queue.put(("log", f"[TIMING] BPM xác nhận: {final_bpm:.2f} | Offset khóa Kick: {final_offset:.4f}s"))
 
             timing_map = PiecewiseTimingMap(offset=final_offset, bpms=bpms_to_use)
             total_beats = timing_map.time_to_beat(features.duration)
@@ -1075,10 +1136,15 @@ class PumpChartGenGUI:
                     "log",
                     f"[DDC BEAT-SNAP] Đã khóa lưới bắt beat DDC ({len(ddc_tick_grid)} vạch 1/16, {ddc_hits} đỉnh Onset sắc nét + phân tầng Bass/Vocal)."
                 ))
+            # Nhận diện các cặp 2 khuôn lặp nhạc liên tiếp (M -> M+1) cho kỹ thuật Gargoyle 3-Panel (3 nút Trái -> 3 nút Phải)
+            repeat_pair_measures = AudioAnalyzer.detect_consecutive_repeat_pairs(
+                features, timing_map, total_measures, ddc_tick_grid=ddc_tick_grid
+            )
             self.msg_queue.put((
                 "log",
                 f"[MUSICAL EAR] Cảm âm Offline: phát hiện {vocal_sustained_cnt} khuôn Vocal/Giai điệu ngân, "
-                f"{len(phrase_sim_map)} câu Điệp khúc/Verse lặp giai điệu (bật Pitch-to-Panel & 4/8-bar Mirror Motif)."
+                f"{len(phrase_sim_map)} câu Điệp khúc/Verse lặp giai điệu, "
+                f"{len(repeat_pair_measures)} cặp lặp 2 lần liên tiếp (3 nút Trái -> Phải)."
             ))
 
             # Nhận diện thể loại bài hát (Chill / Nhẹ Nhàng vs K-Pop / Pop Vocal vs Bùng Nổ / EDM)
@@ -1308,42 +1374,54 @@ class PumpChartGenGUI:
                     f"[ML-STREAM] hints={len(ml_stream_hints)} rows={0 if ml_grid_probs is None else len(ml_grid_probs)}"
                 ))
 
-            # Nhận diện các đoạn nhạc chậm / nửa nhịp / nghỉ ngân bằng mạng DDC Neural (kể cả trên bài EDM/Boss nén to!)
-            try:
-                ddc_slow_pred = DDCOnsetPredictor()
-                if ddc_slow_pred.is_ready:
-                    ddc_slow_mask = ddc_slow_pred.detect_slow_measures(
-                        audio_path=config.audio_path,
-                        timing_map=timing_map,
-                        total_measures=total_measures,
-                        intro_skip_beats=config.intro_skip_beats,
-                    )
-                    neural_slow_bars = []
-                    for m_i in range(max(2, int(config.intro_skip_beats // 4.0)), max(0, total_measures - 2)):
-                        if ddc_slow_mask[m_i] and measure_roles[m_i] not in ("REST", "ENDING"):
-                            measure_roles[m_i] = "BREAKDOWN"
-                            neural_slow_bars.append(m_i)
-                    if neural_slow_bars:
-                        spans_s = []
-                        st_s = prev_s = neural_slow_bars[0]
-                        for x_m in neural_slow_bars[1:]:
-                            if x_m == prev_s + 1:
-                                prev_s = x_m
-                            else:
-                                spans_s.append(f"M{st_s:02d}-M{prev_s:02d}" if prev_s > st_s else f"M{st_s:02d}")
-                                st_s = prev_s = x_m
-                        spans_s.append(f"M{st_s:02d}-M{prev_s:02d}" if prev_s > st_s else f"M{st_s:02d}")
-                        self.msg_queue.put((
-                            "log",
-                            f"[NEURAL SLOW-REST] Phát hiện {len(neural_slow_bars)} khuôn nhạc chậm -> Hold dài / Tap-Hold: {', '.join(spans_s)}"
-                        ))
-            except Exception as slow_err:
-                self.msg_queue.put(("log", f"[NEURAL SLOW-REST] Bỏ qua: {slow_err}"))
+            # Xác định sớm chế độ Beat Sync & Drop Skills để tách sạch pipeline DDC vs Andamiro (tránh bộ lọc neural DDC đè nát bài Andamiro!)
+            want_ddc = (str(getattr(config, "beat_sync_mode", "ANDAMIRO") or "ANDAMIRO").upper().strip() == "DDC")
+            sf_profile = SkillFocus.build_combo_profile(getattr(config, "skill_focus", "MIX"))
+            skill_focus_key = sf_profile["key"]
+            active_drop_skills = tuple(sf_profile["skills"])
 
-            # Phát hiện từng khuôn nhạc XUỐNG (dip) nằm lọt giữa câu Drop/Ramp: đổi sang BREAKDOWN để nghỉ Tap-Hold, không dậm dồn
+            # Nhận diện các đoạn nhạc chậm / nghỉ ngân bằng mạng DDC Neural (chỉ áp cho chế độ DDC;
+            # chế độ Andamiro dùng thẳng cảm âm SectionPlanner + AndamiroBrain để không biến hàng chục khuôn synth/drop thành Hold!)
+            if want_ddc:
+                try:
+                    ddc_slow_pred = DDCOnsetPredictor()
+                    if ddc_slow_pred.is_ready:
+                        ddc_slow_mask = ddc_slow_pred.detect_slow_measures(
+                            audio_path=config.audio_path,
+                            timing_map=timing_map,
+                            total_measures=total_measures,
+                            intro_skip_beats=config.intro_skip_beats,
+                        )
+                        neural_slow_bars = []
+                        for m_i in range(max(2, int(config.intro_skip_beats // 4.0)), max(0, total_measures - 2)):
+                            if ddc_slow_mask[m_i] and measure_roles[m_i] not in ("REST", "ENDING"):
+                                measure_roles[m_i] = "BREAKDOWN"
+                                neural_slow_bars.append(m_i)
+                        if neural_slow_bars:
+                            spans_s = []
+                            st_s = prev_s = neural_slow_bars[0]
+                            for x_m in neural_slow_bars[1:]:
+                                if x_m == prev_s + 1:
+                                    prev_s = x_m
+                                else:
+                                    spans_s.append(f"M{st_s:02d}-M{prev_s:02d}" if prev_s > st_s else f"M{st_s:02d}")
+                                    st_s = prev_s = x_m
+                            spans_s.append(f"M{st_s:02d}-M{prev_s:02d}" if prev_s > st_s else f"M{st_s:02d}")
+                            self.msg_queue.put((
+                                "log",
+                                f"[NEURAL SLOW-REST] Phát hiện {len(neural_slow_bars)} khuôn nhạc chậm -> Hold dài / Tap-Hold: {', '.join(spans_s)}"
+                            ))
+                except Exception as slow_err:
+                    self.msg_queue.put(("log", f"[NEURAL SLOW-REST] Bỏ qua: {slow_err}"))
+
+            # Phát hiện khuôn nhạc XUỐNG (dip) rõ rệt: trong DDC giữ nguyên; trong Andamiro chỉ bắt khi nhạc tụt sâu thật sự (< 0.62 * med)
+            # để không cắt vụn mạch chạy bằng các khuôn Hold lẻ 1 bar!
             enable_tap_hold_rest = bool(config.enable_hold_streams)
             if selected_meter >= 15 and enable_tap_hold_rest:
                 dip_bars = []
+                dip_d_ratio = 0.78 if want_ddc else 0.64
+                dip_d_ceil = 0.68 if want_ddc else 0.54
+                dip_r_ratio = 0.80 if want_ddc else 0.66
                 for m_i in range(max(2, int(config.intro_skip_beats // 4.0)), max(0, total_measures - 3)):
                     if measure_roles[m_i] not in ("CLIMAX", "RAMP", "WARMUP"):
                         continue
@@ -1353,8 +1431,8 @@ class PumpChartGenGUI:
                     if len(nb_d) < 4:
                         continue
                     med_d, med_r = float(np.median(nb_d)), float(np.median(nb_r))
-                    drive_dip = measure_drives[m_i] < 0.78 * med_d and measure_drives[m_i] < 0.68
-                    rms_dip = measure_rms[m_i] < 0.80 * med_r and measure_rms[m_i] >= 0.12
+                    drive_dip = measure_drives[m_i] < dip_d_ratio * med_d and measure_drives[m_i] < dip_d_ceil
+                    rms_dip = measure_rms[m_i] < dip_r_ratio * med_r and measure_rms[m_i] >= 0.12
                     if drive_dip or rms_dip:
                         dip_bars.append(m_i)
                 for m_i in dip_bars:
@@ -1369,7 +1447,7 @@ class PumpChartGenGUI:
             self.msg_queue.put(("log", "[2/5] Nạp pattern library XSanity (Sub-measure)..."))
             self.msg_queue.put(("progress", 40))
 
-            patterns_dir = os.path.abspath(os.path.join(os.path.dirname(__file__), "..", "assets", "patterns"))
+            patterns_dir = resource_path("assets", "patterns")
             selector = PatternSelector(patterns_dir)
             self.msg_queue.put(("log", f"[LIBRARY] Nạp thành công {len(selector.loaded_patterns)} patterns từ library."))
 
@@ -1384,7 +1462,7 @@ class PumpChartGenGUI:
             self.msg_queue.put(("progress", 46))
 
             # Nạp level profile để lấy category phù hợp từ level_profiles.json
-            profiles_path = os.path.abspath(os.path.join(os.path.dirname(__file__), "..", "assets", "config", "level_profiles.json"))
+            profiles_path = resource_path("assets", "config", "level_profiles.json")
             level_key = f"S{selected_meter}"
             profile_categories = ["Runs"]
             profiles = {}
@@ -1537,13 +1615,18 @@ class PumpChartGenGUI:
                     pass
             elif selected_meter >= 21:
                 avg_bpm_cap = float(final_bpm) if (final_bpm and final_bpm > 0) else 160.0
-                if avg_bpm_cap >= 180.0:
-                    boss_cap_map = {21: 36, 22: 44, 23: 52}
-                elif avg_bpm_cap >= 160.0:
-                    boss_cap_map = {21: 44, 22: 52, 23: 64}
+                andamiro_mar_cfg = (not want_ddc) and (chart_mode == "single") and bool(getattr(config, "andamiro_marathon", False))
+                if andamiro_mar_cfg:
+                    max_16th_run_cap = 9999 if avg_bpm_cap < 190.0 else 128
                 else:
-                    boss_cap_map = {21: 52, 22: 64, 23: 76}
-                max_16th_run_cap = min(max_16th_run_cap, boss_cap_map.get(selected_meter, 56))
+                    # Trần stream 1/16 mượt theo tốc độ BPM thật (mặc định KHÔNG ép Marathon!)
+                    if avg_bpm_cap >= 185.0:
+                        boss_cap_map = {21: 48, 22: 64, 23: 96}
+                    elif avg_bpm_cap >= 165.0:
+                        boss_cap_map = {21: 64, 22: 96, 23: 160}
+                    else:
+                        boss_cap_map = {21: 96, 22: 192, 23: 512}
+                    max_16th_run_cap = boss_cap_map.get(selected_meter, 96)
             consec_16th_notes = 0
             critique_items = list(getattr(judge_report, "critique_items", []) or []) if judge_report is not None else []
             critique_applied: List[str] = []
@@ -1596,15 +1679,11 @@ class PumpChartGenGUI:
             }
 
             # Sinh theo CÂU 4 khuôn (mặc định Andamiro) HOẶC chạy DDC Neural Beat-Sync nếu người dùng chọn
-            sf_profile = SkillFocus.build_combo_profile(getattr(config, "skill_focus", "MIX"))
-            skill_focus_key = sf_profile["key"]
-            active_drop_skills = tuple(sf_profile["skills"])
             self.msg_queue.put(("log", f"[SKILL FOCUS] PIU RISE Drop Skills: {sf_profile['badge']}"))
 
             all_measure_plans: Dict[int, Any] = {}
             ddc_used = False
             ddc_stats: Dict[str, Any] = {}
-            want_ddc = (str(getattr(config, "beat_sync_mode", "ANDAMIRO") or "ANDAMIRO").upper().strip() == "DDC")
             if want_ddc:
                 ddc_gen = DDCBeatSyncGenerator()
                 if ddc_gen.is_ready:
@@ -1626,15 +1705,91 @@ class PumpChartGenGUI:
                         strict_no_crossover=config.strict_no_crossover,
                         is_stamina_song=is_stamina_song,
                         skill_focus=skill_focus_key,
+                        repeat_pair_measures=repeat_pair_measures,
                         log_fn=lambda s: self.msg_queue.put(("log", s)),
                         progress_cb=lambda p: self.msg_queue.put(("progress", p)),
                     )
                     ddc_used = True
+                    s3_steps = int(pattern_usage.get("DDC_Side3Triangle", 0))
+                    if s3_steps > 0:
+                        self.msg_queue.put((
+                            "log",
+                            f"[SIDE-3 TRIANGLE] Đã rải {s3_steps} bước 3 nút Trái (↙↖⏹) -> 3 nút Phải (⏹↗↘) vào các đoạn nhạc lặp 2 lần liên tiếp!"
+                        ))
                 else:
                     self.msg_queue.put((
                         "log",
                         "[DDC NEURAL] Không tìm thấy assets/models/ddc_onset_net.pt -> tự động chuyển về Mẫu Andamiro!"
                     ))
+
+            # Chế độ lai cho Andamiro Pattern:
+            # - Đoạn nghỉ / mở bài / breakdown: bám beat 100Hz bằng mạng DDC (khi tích Marathon: đoạn nghỉ đi Hold chân chéo liên tục!)
+            # - Đoạn Drop / Cao trào: dập thẳng khuôn mẫu Andamiro arcade (khi tích Marathon: chạy stream liên hoàn trên toàn bộ đoạn sôi động!)
+            andamiro_marathon_on = (
+                (not ddc_used)
+                and (chart_mode == "single")
+                and bool(getattr(config, "andamiro_marathon", False))
+            )
+            hybrid_spans: Dict[int, Tuple[int, List[Tuple[float, str]]]] = {}
+            calm_owner: Dict[int, int] = {}
+            hybrid_span_mirror: Dict[int, bool] = {}
+            if not ddc_used:
+                intro_bar_idx = max(0, int(config.intro_skip_beats // 4.0))
+                calm_measures_set = set()
+                for m_c in range(intro_bar_idx, min(total_measures, last_active_measure + 1)):
+                    if m_c in ai_measure_directives:
+                        continue
+                    r_c = measure_roles[m_c]
+                    d_c = measure_drives[m_c]
+                    if r_c in ("BREAKDOWN", "COOLDOWN", "ENDING"):
+                        calm_measures_set.add(m_c)
+                    elif r_c == "WARMUP" and d_c < (0.60 if andamiro_marathon_on else 0.62):
+                        calm_measures_set.add(m_c)
+                    elif andamiro_marathon_on and m_c == last_active_measure:
+                        calm_measures_set.add(m_c)
+                # Ở chế độ Marathon: loại bỏ các khuôn nghỉ lẻ 1 bar lọt thỏm giữa chuỗi chạy dài (chỉ giữ đoạn nghỉ thật >= 2 khuôn & khuôn kết bài!)
+                if andamiro_marathon_on and calm_measures_set:
+                    calm_measures_set = {
+                        mc for mc in calm_measures_set
+                        if mc >= last_active_measure - 1
+                        or (mc - 1) in calm_measures_set
+                        or (mc + 1) in calm_measures_set
+                    }
+                try:
+                    ddc_hybrid = DDCBeatSyncGenerator()
+                    if ddc_hybrid.is_ready and calm_measures_set:
+                        hybrid_spans = ddc_hybrid.generate_hybrid_calm_spans(
+                            audio_path=config.audio_path,
+                            timing_map=timing_map,
+                            total_measures=total_measures,
+                            intro_skip_beats=config.intro_skip_beats,
+                            last_active_measure=last_active_measure,
+                            selected_meter=selected_meter,
+                            measure_roles=measure_roles,
+                            measure_drives=measure_drives,
+                            measure_rms=measure_rms,
+                            level_profiles=profiles,
+                            detected_genre=detected_genre,
+                            ddc_tick_grid=ddc_tick_grid,
+                            calm_measures=calm_measures_set,
+                            marathon_hold_walk=andamiro_marathon_on,
+                            strict_no_crossover=config.strict_no_crossover,
+                        )
+                        for s_m, (e_m, _) in hybrid_spans.items():
+                            for mm_h in range(s_m, e_m + 1):
+                                calm_owner[mm_h] = s_m
+                        if andamiro_marathon_on:
+                            self.msg_queue.put((
+                                "log",
+                                f"[ANDAMIRO MARATHON] Đã bật Marathon (Drop/Chạy: khuôn 1/16 liên hoàn | {len(calm_owner)} khuôn nghỉ: Hold đi chân chéo theo beat DDC)!"
+                            ))
+                        elif calm_owner:
+                            self.msg_queue.put((
+                                "log",
+                                f"[ANDAMIRO HYBRID] {len(calm_owner)} khuôn nghỉ/mở bài bám beat DDC | Đoạn Drop dập khuôn Andamiro."
+                            ))
+                except Exception as hyb_err:
+                    self.msg_queue.put(("log", f"[ANDAMIRO HYBRID] Bỏ qua DDC đoạn nghỉ: {hyb_err}"))
 
             phrase_motifs: Dict[int, set] = {}  # Lưu fingerprint vũ đạo từng câu 4 khuôn (Mirror câu 4/8 & Điệp khúc 2)
             phrase_roles_by_idx: Dict[int, str] = {}
@@ -1748,8 +1903,200 @@ class PumpChartGenGUI:
                             consec_16th_notes = 0
                             continue
 
+                        # --- NHÁNH A (HYBRID DDC CHO ĐOẠN NGHỈ / MỞ BÀI TRONG ANDAMIRO) ---
+                        if m in calm_owner and m not in ai_measure_directives:
+                            s_m_hyb = calm_owner[m]
+                            _, span_rows_hyb = hybrid_spans[s_m_hyb]
+                            if m == s_m_hyb:
+                                # Mô phỏng thử 6 hàng đầu của đoạn nghỉ ở cả bản gốc & bản gương (4 - lane)
+                                # từ đúng tư thế chân hiện tại để chọn hướng nối 0% Double-Step!
+                                best_mir = False
+                                best_sc_m = float("inf")
+                                probe_rows = span_rows_hyb[:6]
+                                for mir_flg in (False, True):
+                                    st_sim = current_foot_state.clone()
+                                    sim_cost = 0.0
+                                    sim_ds = 0
+                                    for pb, pr in probe_rows:
+                                        r_try = pr[::-1] if mir_flg else pr
+                                        prev_f_s = st_sim.previous_action
+                                        prev_t_s = st_sim.previous_event_time
+                                        ok_m, nst_m, c_m, _, l_m, r_m = FootSolver.solve_row_assignment(
+                                            st_sim, r_try, pb, timing_map, selected_meter, False
+                                        )
+                                        if not ok_m or nst_m is None:
+                                            sim_ds += 3
+                                            sim_cost += 500.0
+                                            continue
+                                        cur_f_m = "L" if (l_m and not r_m) else ("R" if (r_m and not l_m) else None)
+                                        dt_m = timing_map.beat_to_time(pb) - prev_t_s if prev_t_s >= 0 else 1.0
+                                        opp_m = "R" if cur_f_m == "L" else "L"
+                                        is_th_m = (opp_m in st_sim.active_holds.values()) and (dt_m >= (0.130 if selected_meter >= 18 else 0.155))
+                                        if prev_f_s in ("L", "R") and cur_f_m == prev_f_s and 0.0 <= dt_m < 0.28 and not is_th_m:
+                                            sim_ds += 1
+                                        sim_cost += c_m
+                                        st_sim = nst_m
+                                    tot_sc = sim_ds * 1000.0 + sim_cost
+                                    if tot_sc < best_sc_m:
+                                        best_sc_m = tot_sc
+                                        best_mir = mir_flg
+                                hybrid_span_mirror[s_m_hyb] = best_mir
+
+                            use_mir_h = hybrid_span_mirror.get(s_m_hyb, False)
+                            m_rows_hyb = [
+                                (bh, rh[::-1] if use_mir_h else rh)
+                                for bh, rh in span_rows_hyb
+                                if (m_start_beat - 1e-4) <= bh < (m_end_beat - 1e-4)
+                            ]
+                            hyb_tag = "Hybrid_MarathonHoldWalk" if andamiro_marathon_on else "Hybrid_DDC_Calm"
+                            for bh, rh in m_rows_hyb:
+                                if any(abs(ex_b - bh) < 1e-4 for ex_b in event_map):
+                                    continue
+                                # Bảo vệ tuyệt đối không sinh Orphan Hold Tail nếu có bất kỳ hàng nào trước đó bị bỏ qua
+                                rh_arr = list(rh)
+                                for ln_chk, ch_chk in enumerate(rh_arr):
+                                    if ch_chk == "3" and ln_chk not in current_foot_state.active_holds:
+                                        rh_arr[ln_chk] = "0"
+                                rh_clean = "".join(rh_arr)
+                                if rh_clean == "00000":
+                                    continue
+
+                                def _is_hyb_ds(st_b, l_a, r_a, b_t) -> bool:
+                                    cf = "L" if (l_a and not r_a) else ("R" if (r_a and not l_a) else None)
+                                    pf = st_b.previous_action
+                                    pt = st_b.previous_event_time
+                                    if pf in ("L", "R") and cf == pf and pt >= 0:
+                                        dt_v = timing_map.beat_to_time(b_t) - pt
+                                        opp = "R" if cf == "L" else "L"
+                                        th_ok = (opp in st_b.active_holds.values()) and (dt_v >= (0.130 if selected_meter >= 18 else 0.155))
+                                        if 0.0 <= dt_v < 0.28 and not th_ok:
+                                            return True
+                                    return False
+
+                                ok_h, nst_h, cost_h, rsn_h, l_h, r_h = FootSolver.solve_row_assignment(
+                                    current_foot_state, rh_clean, bh, timing_map, selected_meter, False
+                                )
+                                # Nếu hàng chuyển giao đầu đoạn nghỉ bị trùng chân (DS) -> tự động đổi sang nút khác chân sạch 0% DS!
+                                if (not ok_h or nst_h is None or _is_hyb_ds(current_foot_state, l_h, r_h, bh)) and sum(1 for c in rh_clean if c in ("1", "2")) == 1:
+                                    tap_ch = "2" if "2" in rh_clean else "1"
+                                    tails_keep = [i for i, c in enumerate(rh_clean) if c == "3"]
+                                    best_alt = None
+                                    for alt_ln in range(5):
+                                        if alt_ln in tails_keep or alt_ln in current_foot_state.active_holds:
+                                            continue
+                                        a_arr = ["0", "0", "0", "0", "0"]
+                                        for tl in tails_keep:
+                                            a_arr[tl] = "3"
+                                        a_arr[alt_ln] = tap_ch
+                                        a_row = "".join(a_arr)
+                                        ok_a, nst_a, c_a, rsn_a, l_a, r_a = FootSolver.solve_row_assignment(
+                                            current_foot_state, a_row, bh, timing_map, selected_meter, False
+                                        )
+                                        if ok_a and nst_a is not None and not _is_hyb_ds(current_foot_state, l_a, r_a, bh):
+                                            if best_alt is None or c_a < best_alt[0]:
+                                                best_alt = (c_a, a_row, nst_a, rsn_a, l_a, r_a)
+                                    if best_alt is not None:
+                                        cost_h, rh_clean, nst_h, rsn_h, l_h, r_h = best_alt
+                                        ok_h = True
+                                    elif tails_keep:
+                                        # Vẫn đóng đuôi Hold sạch, bỏ qua nốt dậm gây DS
+                                        a_arr = ["0", "0", "0", "0", "0"]
+                                        for tl in tails_keep:
+                                            a_arr[tl] = "3"
+                                        rh_clean = "".join(a_arr)
+                                        ok_h, nst_h, cost_h, rsn_h, l_h, r_h = FootSolver.solve_row_assignment(
+                                            current_foot_state, rh_clean, bh, timing_map, selected_meter, False
+                                        )
+                                    else:
+                                        ok_h = False
+
+                                if ok_h and nst_h is not None:
+                                    event_map[bh] = rh_clean
+                                    all_trace_events.append(FootTraceEvent(
+                                        beat=bh,
+                                        time_sec=timing_map.beat_to_time(bh),
+                                        row=rh_clean,
+                                        left_assigned=l_h,
+                                        right_assigned=r_h,
+                                        active_holds=dict(nst_h.active_holds),
+                                        orientation_before=current_foot_state.body_facing.value,
+                                        orientation_after=nst_h.body_facing.value,
+                                        transition_cost=cost_h,
+                                        accumulated_load_after=nst_h.load_tracker.accumulated_load,
+                                        movement_family="TECHNICAL_TWIST" if ("2" in rh_clean) else "RECOVERY_STEP",
+                                        pattern_name=hyb_tag,
+                                        notes_or_reasons=rsn_h,
+                                    ))
+                                    current_foot_state = nst_h
+                                    pattern_usage[hyb_tag] = pattern_usage.get(hyb_tag, 0) + 1
+                                    global_cursor = max(global_cursor, bh + 0.25)
+                            # Nếu là khuôn cuối của đoạn nghỉ mà vẫn còn Hold đang mở -> đóng sạch trước khi sang khuôn Andamiro!
+                            span_end_m_hyb = hybrid_spans[s_m_hyb][0]
+                            if m == span_end_m_hyb and current_foot_state.active_holds:
+                                close_b = max(global_cursor, m_end_beat - 0.5)
+                                close_b = min(close_b, m_end_beat - 0.25)
+                                arr_cl = ["0", "0", "0", "0", "0"]
+                                for ln_cl in list(current_foot_state.active_holds.keys()):
+                                    arr_cl[ln_cl] = "3"
+                                r_cl = "".join(arr_cl)
+                                ok_cl, nst_cl, _, _, l_cl, r_cl_a = FootSolver.solve_row_assignment(
+                                    current_foot_state, r_cl, close_b, timing_map, selected_meter, False
+                                )
+                                if ok_cl and nst_cl is not None:
+                                    event_map[close_b] = r_cl
+                                    current_foot_state = nst_cl
+                                    global_cursor = max(global_cursor, close_b + 0.25)
+                            consec_16th_notes = 0
+                            continue
+
+                        # --- NHÁNH B (ANDAMIRO MARATHON KHI NGƯỜI DÙNG CHỦ ĐỘNG TÍCH Ô MARATHON) ---
+                        if andamiro_marathon_on and m not in ai_measure_directives:
+                            local_m_bpm = float(timing_map.get_bpm_at_beat(m_start_beat))
+                            plan.role = "CLIMAX"
+                            plan.effective_meter = selected_meter
+                            plan.energy_level = 0.90
+                            if selected_meter < 15:
+                                plan.slots = [("1/8", 2.0), ("1/8", 2.0)]
+                                plan.categories = ["Stairs", "Runs", "Twists"]
+                                plan.choreography_style = "STAIRS_SWEEP"
+                            elif local_m_bpm >= 190.0 and (m % 8 == 7):
+                                # Ở BPM >= 190: sau 7 khuôn 1/16 chèn 1 khuôn Hold đi chân chéo / 1/8 ngắn để chân người chơi nổi!
+                                plan.slots = [("HOLD_WALK", 2.0), ("1/8", 2.0)]
+                                plan.categories = ["HoldStreams", "Runs", "Twists"]
+                                plan.choreography_style = "HOLD_STREAM"
+                            else:
+                                plan.slots = [("1/16", 2.0), ("1/16", 2.0)]
+                                has_brk_m = SkillFocus.BRACKET_JUMP in active_drop_skills
+                                has_drill_m = SkillFocus.DRILL_JACK in active_drop_skills
+                                has_ln_m = SkillFocus.LONGNOTE in active_drop_skills
+                                is_mix_m = (len(active_drop_skills) == 0)
+                                rot_m = (m // 4) % 4
+                                if has_ln_m and (m % 4 == 3):
+                                    plan.slots = [("HOLD_WALK", 2.0), ("1/16", 2.0)]
+                                    plan.categories = ["HoldStreams", "Runs", "Twists"]
+                                    plan.choreography_style = "HOLD_STREAM"
+                                elif has_brk_m and (m % 4 == 0) and selected_meter >= 16:
+                                    plan.slots = [("bracket", 2.0), ("1/16", 2.0)]
+                                    plan.categories = ["Brackets", "Stairs", "Runs", "Twists"]
+                                    plan.choreography_style = "CRUX_PEAK"
+                                elif has_drill_m or (is_mix_m and rot_m == 3 and m % 2 == 1):
+                                    plan.categories = ["Drills", "Stairs", "Runs", "Twists"]
+                                    plan.choreography_style = "DRILL_SURGE"
+                                elif rot_m == 0:
+                                    plan.categories = ["Stairs", "Runs"]
+                                    plan.choreography_style = "STAIRS_SWEEP"
+                                elif rot_m == 1:
+                                    plan.categories = ["Twists", "Runs", "Stairs"]
+                                    plan.choreography_style = "TECH_TWIST"
+                                elif rot_m == 2:
+                                    plan.categories = ["Runs", "Stairs", "Twists"]
+                                    plan.choreography_style = "SMOOTH_SWEEP"
+                                else:
+                                    plan.categories = ["Stairs", "Twists", "Runs"]
+                                    plan.choreography_style = "CALL_AND_RESPONSE_MIRROR"
+
                         # KỸ THUẬT DROP BUILDUP (1/8 -> 1/16) & HOLD NGHỈ ĐỘT PHÁ + CHOREOGRAPHY DROP LIÊN HOÀN CHUẨN ANDAMIRO:
-                        if m + 1 < total_measures and plan.slots and plan.role not in ("REST", "BREAKDOWN"):
+                        elif m + 1 < total_measures and plan.slots and plan.role not in ("REST", "BREAKDOWN"):
                             ai_handles_buildup = (
                                 m in ai_measure_directives
                                 and ai_measure_directives[m].rhythm_mode in ("BUILD_8_TO_16", "BUILD_AND_STOP", "HOLD_LYRICAL", "CADENCE_JUMP")
@@ -1928,7 +2275,7 @@ class PumpChartGenGUI:
 
                         # Nguyên tắc vàng: Mở bài / Verse đi chân trung tính đồng nhất;
                         # chỉ khi tới đoạn PRE_DROP & CLIMAX (Drop) mới bung các kỹ năng đã tích (hỗ trợ kết hợp nhiều skill)!
-                        if active_drop_skills and plan.role in ("CLIMAX", "PRE_DROP") and m not in pre_drop_hold_measures:
+                        if active_drop_skills and not andamiro_marathon_on and plan.role in ("CLIMAX", "PRE_DROP") and m not in pre_drop_hold_measures:
                             cur_p_ord = andamiro_drop_ord.get(m // 4, m // 4)
                             cur_drop_sk = active_drop_skills[cur_p_ord % len(active_drop_skills)]
                             has_brk_combo = SkillFocus.BRACKET_JUMP in active_drop_skills
@@ -1945,7 +2292,11 @@ class PumpChartGenGUI:
                                     plan.choreography_style = "CRUX_PEAK"
                                 else:
                                     plan.choreography_style = "STAIRS_SWEEP" if (m % 2 == 0) else "TECH_TWIST"
-                                    plan.slots = [("1/16" if g == "bracket" else ("1/8" if g in ("cadence_jump", "HOLD_STREAM") else g), d) for g, d in plan.slots]
+                                    rep_run_g = "1/16" if selected_meter >= 20 else "1/8"
+                                    plan.slots = [
+                                        ("1/16" if g == "bracket" else (rep_run_g if g in ("cadence_jump", "HOLD_STREAM", "HOLD_WALK") else g), d)
+                                        for g, d in plan.slots
+                                    ]
                             elif cur_drop_sk == SkillFocus.DRILL_JACK:
                                 plan.categories = list(SKILL_FOCUS_PROFILES[SkillFocus.DRILL_JACK]["preferred_cats_climax"])
                                 if has_ln_combo and (m % 4 == 2) and selected_meter >= 13:
@@ -2211,6 +2562,9 @@ class PumpChartGenGUI:
                     music_genre=detected_genre,
                     drop_measures=breakthrough_drops,
                     coop_difficulty_tier=coop_tier_cfg,
+                    audio_path=config.audio_path,
+                    timing_map=timing_map,
+                    log_fn=lambda s: self.msg_queue.put(("log", s)),
                 )
                 p1_map, p2_map, coop_choreo_stats = GimmickPlanner.apply_coop_interactive_choreography(
                     p1_map=p1_map,
@@ -2255,7 +2609,7 @@ class PumpChartGenGUI:
                 measures = SSCWriter.build_coop_measures(p1_map, p2_map, num_measures * 16)
                 sf_tag = str(sf_profile.get("folder_tag", ""))
                 suffix_tag = ("_DDC" if ddc_used else "") + sf_tag
-                out_dir = os.path.abspath(os.path.join(os.path.dirname(__file__), "..", "output", f"{clean_title}_COOP_X2{suffix_tag}"))
+                out_dir = app_path("output", f"{clean_title}_COOP_X2{suffix_tag}")
                 chart_name = f"{clean_title}_COOP_X2{suffix_tag}"
                 preview_filename = f"{clean_title}_COOP_X2{suffix_tag}_preview.html"
             else:
@@ -2264,7 +2618,7 @@ class PumpChartGenGUI:
                 measures = [flat_rows[i:i + 16] for i in range(0, len(flat_rows), 16)]
                 sf_tag = str(sf_profile.get("folder_tag", ""))
                 suffix_tag = ("_DDC" if ddc_used else "") + sf_tag
-                out_dir = os.path.abspath(os.path.join(os.path.dirname(__file__), "..", "output", f"{clean_title}_S{selected_meter}{suffix_tag}"))
+                out_dir = app_path("output", f"{clean_title}_S{selected_meter}{suffix_tag}")
                 chart_name = f"{clean_title}_S{selected_meter}{suffix_tag}"
                 preview_filename = f"{clean_title}_S{selected_meter}{suffix_tag}_preview.html"
 
@@ -2304,7 +2658,8 @@ class PumpChartGenGUI:
                 getattr(config, "gimmick_level", "STANDARD"),
                 enable_flag=bool(getattr(config, "use_gimmicks", True)),
             )
-            if eff_gimmick_level != "OFF":
+            speed_shift_on = bool(getattr(config, "enable_speed_shift", False))
+            if eff_gimmick_level != "OFF" or speed_shift_on:
                 directives_list = list(directives) if (config.use_ai_director and 'directives' in locals() and directives) else None
                 g_res = GimmickPlanner.plan_andamiro_gimmicks(
                     timing_map=timing_map,
@@ -2319,6 +2674,7 @@ class PumpChartGenGUI:
                     measure_plans=all_measure_plans,
                     target_meter=selected_meter,
                     ddc_tick_grid=ddc_tick_grid,
+                    enable_speed_shift=speed_shift_on,
                 )
                 measures = GimmickPlanner.apply_note_gimmicks_to_measures(
                     measures=measures,
@@ -2333,16 +2689,18 @@ class PumpChartGenGUI:
                 else:
                     timing_map.raw_tags["FAKES"] = ""
 
+                g_label = (f"{eff_gimmick_level}+SPEED_SHIFT" if (eff_gimmick_level != "OFF" and speed_shift_on)
+                           else ("SPEED_SHIFT" if speed_shift_on else eff_gimmick_level))
                 self.msg_queue.put((
                     "log",
-                    f"[GIMMICK {eff_gimmick_level}] Speeds={len(g_res.speeds_entries)} | Scrolls={len(g_res.scrolls_entries)} | "
+                    f"[GIMMICK {g_label}] Speeds={len(g_res.speeds_entries)} | Scrolls={len(g_res.scrolls_entries)} | "
                     f"Ticks={len(g_res.tickcounts_entries)} | Vanish={g_res.vanish_notes_applied} | "
                     f"Appear={g_res.appear_notes_applied} | Fake={g_res.fake_notes_applied} | Attacks={len(g_res.attacks_entries)}"
                 ))
                 for s_msg in g_res.summary_messages[:5]:
                     self.msg_queue.put(("log", f"[GIMMICK] {s_msg}"))
                 gimmick_info_str = (
-                    f"\n- 🌀 Gimmick ({eff_gimmick_level}): {len(g_res.speeds_entries)} Speed, "
+                    f"\n- 🌀 Gimmick ({g_label}): {len(g_res.speeds_entries)} Speed, "
                     f"{len(g_res.scrolls_entries)} Scroll/Freeze, {g_res.vanish_notes_applied} Vanish, "
                     f"{g_res.appear_notes_applied} Appear, {g_res.fake_notes_applied} Fake (0ms lệch nhạc)."
                 )

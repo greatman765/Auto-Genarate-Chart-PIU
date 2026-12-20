@@ -25,6 +25,8 @@ os.environ.setdefault("MKL_NUM_THREADS", "2")
 import torch
 import torch.nn as nn
 
+from src.app_paths import resource_path
+
 _FFMPEG_CACHE: Optional[str] = None
 _FFMPEG_CHECKED: bool = False
 
@@ -368,9 +370,7 @@ class AndamiroBrainAdvisor:
     - Nếu chưa có file `andamiro_brain.pt`: `is_ready = False` -> tool tự dùng Đôi Tai Offline hiện tại.
     - Khi người dùng thả file `andamiro_brain.pt` vào `assets/models/`: tự động kích hoạt 100%!
     """
-    DEFAULT_MODEL_PATH = os.path.abspath(
-        os.path.join(os.path.dirname(__file__), "..", "assets", "models", "andamiro_brain.pt")
-    )
+    DEFAULT_MODEL_PATH = resource_path("assets", "models", "andamiro_brain.pt")
 
     def __init__(self, model_path: Optional[str] = None):
         self.model_path = model_path or self.DEFAULT_MODEL_PATH

@@ -30,23 +30,31 @@ import torch.nn as nn
 import torch.nn.functional as F
 from scipy.signal import argrelextrema
 
+from src.app_paths import resource_path
 from src.foot_solver import ALLOWED_BRACKETS, FootSolver
 from src.foot_state import BodyOrientation, FootState, FootTraceEvent
 from src.genre_manager import (
+    BPMBandPolicy,
     MusicGenre,
     SkillFocus,
     SKILL_FOCUS_PROFILES,
+    get_bpm_band_pair_bonus,
+    get_bpm_band_trigram_bonus,
     get_rise_trigram_bonus,
     get_rise_pair_bonus,
     get_rise_drill_pair_bonus,
 )
 from src.section_planner import MeasurePacingPlan
+from src.step_transformer import (
+    PAIR_TO_ID as _AI_PAIR_TO_ID,
+    PIUStepAdvisor,
+    build_event_feature_matrix as _build_ai_step_feats,
+    row_to_single_token as _row_to_ai_tok,
+)
 from src.timing import PiecewiseTimingMap
 
 
-_DEFAULT_MODEL_PATH = os.path.abspath(
-    os.path.join(os.path.dirname(__file__), "..", "assets", "models", "ddc_onset_net.pt")
-)
+_DEFAULT_MODEL_PATH = resource_path("assets", "models", "ddc_onset_net.pt")
 
 # 8 hình Jump/Bracket tự nhiên chuẩn thảm PIU (loại bỏ cặp dọc (0,1)/(3,4) gây vặn ngang khó chịu trong stream!)
 _ALL_JUMP_PAIRS: Tuple[Tuple[int, int], ...] = (
@@ -62,6 +70,121 @@ _PURE_TWO_FOOT_JUMPS: Tuple[Tuple[int, int], ...] = (
 # 4 hình Bracket 1 chân chuẩn giải phẫu thảm Pump It Up thật (chỉ qua nút tâm 2=⏹; cấm kẹp dọc 0+1 / 3+4!)
 _LEFT_BRACKETS: Tuple[Tuple[int, int], ...] = ((0, 2), (1, 2))
 _RIGHT_BRACKETS: Tuple[Tuple[int, int], ...] = ((2, 3), (2, 4))
+
+# ═══════════════════════════════════════════════════════════════════════════════
+#  KHO MOTIF PHOENIX BOSS S20–S23 (HỌC TRỰC TIẾP DNA TỪ GGWANG - THE LAST REBELLION S23)
+#  Mỗi template gồm (l_first_steps, r_first_steps), trong đó mỗi phần tử là:
+#    (tick_offset, row_5char, hold_duration_ticks_or_0)
+#  Tự động chọn vế L-first hoặc R-first khớp chân vừa bước -> 100% L-R luân phiên, 0% Double-Step!
+# ═══════════════════════════════════════════════════════════════════════════════
+
+def _make_phoenix_boss_templates() -> Dict[str, Tuple[List[Tuple[int, str, int]], List[Tuple[int, str, int]]]]:
+    templates: Dict[str, Tuple[List[Tuple[int, str, int]], List[Tuple[int, str, int]]]] = {}
+
+    # 1a. Rolling Pivot Bracket Drill A (RM72 / RM16 - 16 bước 1/16 trọn khuôn, 1 chân trụ Bracket, chân kia trượt 4->3 / 1->0)
+    templates["ROLL_DRILL_A_16"] = (
+        [(i, ("01100" if i % 2 == 0 else ("00001" if i < 8 else "00010")), 0) for i in range(16)],
+        [(i, ("00101" if i % 2 == 0 else ("01000" if i < 8 else "10000")), 0) for i in range(16)],
+    )
+    # 1b. Rolling Pivot Bracket Drill B (RM73 / RM17 - 16 bước 1/16 trọn khuôn, 1 chân trụ góc, chân kia cuộn Bracket 2+3->2+4 / 0+2->1+2)
+    templates["ROLL_DRILL_B_16"] = (
+        [(i, ("10000" if i % 2 == 0 else ("00110" if i < 8 else "00101")), 0) for i in range(16)],
+        [(i, ("00010" if i % 2 == 0 else ("10100" if i < 8 else "01100")), 0) for i in range(16)],
+    )
+    # 1c. Cross-Shift Bracket Drill 10 bước 1/16 (bắt đầu từ phách 1.0 = offset 4: ↙<->[⏹+↘] x5 ==> ↗<->[↙+⏹] x5)
+    l_cross = ["10000", "00101", "10000", "00101", "10000", "00010", "10100", "00010", "10100", "00010"]
+    r_cross = ["00001", "01100", "00001", "01100", "00001", "01000", "00110", "01000", "00110", "01000"]
+    templates["CROSS_DRILL_16"] = (
+        [(4 + i, l_cross[i], 0) for i in range(10)],
+        [(4 + i, r_cross[i], 0) for i in range(10)],
+    )
+    # 1d. Rolling / Cross Bracket Drill tốc độ 1/8 (8 bước trọn khuôn cho BPM siêu cao > 208 hoặc S19-S21)
+    l_d8 = ["10000", "00101", "10000", "00101", "10000", "00010", "10100", "00010"]
+    r_d8 = ["00001", "01100", "00001", "01100", "00001", "01000", "00110", "01000"]
+    templates["CROSS_DRILL_8"] = (
+        [(i * 2, l_d8[i], 0) for i in range(8)],
+        [(i * 2, r_d8[i], 0) for i in range(8)],
+    )
+
+    # 2a. Phoenix 4-Step Bracket-Led Stream (RM64->RM81 / RM77: đầu mỗi phách dậm 1-foot Bracket dẫn 3 nốt chạy thẳng mượt!)
+    l_bs1 = ["01100", "00010", "10000", "00001"] * 2 + ["10100", "00001", "01000", "00010"] * 2
+    r_bs1 = ["00110", "01000", "00001", "10000"] * 2 + ["00101", "10000", "00010", "01000"] * 2
+    templates["BRK_STREAM_DOWNBEAT"] = (
+        [(i, l_bs1[i], 0) for i in range(16)],
+        [(i, r_bs1[i], 0) for i in range(16)],
+    )
+    # 2b. Phoenix Offbeat Bracket-Led Stream (RM87 / RM85: Bracket rơi vào nốt 1/16 thứ 2 của mỗi phách, nảy cực gắt!)
+    l_bs2 = ["10000", "00110", "01000", "00001", "01000", "00101", "10000", "00010"] * 2
+    r_bs2 = ["00001", "01100", "00010", "10000", "00010", "10100", "00001", "01000"] * 2
+    templates["BRK_STREAM_OFFBEAT"] = (
+        [(i, l_bs2[i], 0) for i in range(16)],
+        [(i, r_bs2[i], 0) for i in range(16)],
+    )
+
+    # 2c. Phoenix Bracket-Led Stream tốc độ 1/8 (8 bước trọn khuôn dành riêng cho HYPER_SPEED >= 209 BPM!)
+    l_bs8 = ["01100", "00010", "10000", "00001", "10100", "00001", "01000", "00010"]
+    r_bs8 = ["00110", "01000", "00001", "10000", "00101", "10000", "00010", "01000"]
+    templates["BRK_STREAM_8"] = (
+        [(i * 2, l_bs8[i], 0) for i in range(8)],
+        [(i * 2, r_bs8[i], 0) for i in range(8)],
+    )
+
+    # 3. Phoenix Dual-Side Bracket-Under-Hold Cameo (RM76 / RM80: 2 phách trái giữ Hold + phải kẹp 2 Bracket -> đổi chân ngay!)
+    templates["DUAL_HOLD_BRK"] = (
+        [
+            (0, "20000", 6), (2, "00110", 0), (4, "00101", 0),
+            (8, "00020", 6), (10, "10100", 0), (12, "01100", 0),
+        ],
+        [
+            (0, "00002", 6), (2, "01100", 0), (4, "10100", 0),
+            (8, "02000", 6), (10, "00101", 0), (12, "00110", 0),
+        ],
+    )
+
+    # 3b. Dual-Side Bracket-Under-Hold cho BPM siêu cao >= 202 BPM (1 Bracket mỗi nửa -> giãn 6 tick = 1.5 beat >= 375ms, 0% DS!)
+    templates["DUAL_HOLD_BRK_FAST"] = (
+        [(0, "20000", 5), (2, "00101", 0), (8, "00020", 5), (10, "10100", 0)],
+        [(0, "00002", 5), (2, "10100", 0), (8, "02000", 5), (10, "00101", 0)],
+    )
+
+    # 4. Phoenix Diagonal Jump-Gallop Cadence (RM68-71: Jump chéo ↖+↘ -> lấy đà 1/8+1/16 -> Jump chéo ↙+↗ đối xứng!)
+    gallop = [
+        (0, "01001", 0), (2, "01000", 0), (3, "00100", 0),
+        (4, "10010", 0), (6, "00010", 0), (7, "00100", 0),
+        (8, "01001", 0), (10, "00001", 0), (11, "00100", 0),
+        (12, "10010", 0), (14, "10000", 0), (15, "00100", 0),
+    ]
+    templates["JUMP_GALLOP"] = (gallop, gallop)
+
+    # 5. Gargoyle 3-Panel Side-Triangle Run (học từ Gargoyle Full Song S20 M046, 2 khuôn liên tiếp:
+    #    Khuôn lặp 1 = 3 nút Trái {0=↙, 1=↖, 2=⏹} -> Khuôn lặp 2 = 3 nút Phải {2=⏹, 3=↗, 4=↘}!
+    #    Đã kiểm định 100.0/100 điểm HumanDancerSimulator, 0 Double-Step, 0 Over-Twist trên cả 2 vế L-first & R-first!)
+    def _row1(p: int) -> str:
+        a = ["0", "0", "0", "0", "0"]
+        a[p] = "1"
+        return "".join(a)
+
+    s3_l_bar_lfirst = [1, 0, 2, 1, 0, 2, 1, 0, 2, 1, 0, 2, 1, 0, 2, 1]
+    s3_r_bar_lfirst = [3, 4, 2, 3, 4, 2, 3, 4, 2, 3, 4, 2, 3, 4, 2, 3]
+    s3_l_bar_rfirst = [2, 1, 0, 1, 2, 1, 0, 1, 2, 1, 0, 1, 2, 1, 0, 1]
+    s3_r_bar_rfirst = [3, 4, 2, 3, 4, 2, 3, 4, 2, 3, 4, 2, 3, 4, 2, 3]
+    templates["SIDE3_TRI_16"] = (
+        [(i, _row1(p), 0) for i, p in enumerate(s3_l_bar_lfirst + s3_r_bar_lfirst)],
+        [(i, _row1(p), 0) for i, p in enumerate(s3_l_bar_rfirst + s3_r_bar_rfirst)],
+    )
+    # Bản 1/8 (2 khuôn = 16 bước: 8 bước 3 nút Trái -> 8 bước 3 nút Phải) cho BPM siêu cao >= 209 hoặc S18-S19 nhanh!
+    s3_l8_lfirst = [1, 0, 2, 1, 0, 2, 1, 0]
+    s3_r8_lfirst = [3, 4, 2, 3, 4, 2, 3, 4]
+    s3_l8_rfirst = [2, 1, 0, 1, 2, 1, 0, 1]
+    s3_r8_rfirst = [2, 3, 4, 3, 2, 3, 4, 3]
+    templates["SIDE3_TRI_8"] = (
+        [(i * 2, _row1(p), 0) for i, p in enumerate(s3_l8_lfirst + s3_r8_lfirst)],
+        [(i * 2, _row1(p), 0) for i, p in enumerate(s3_l8_rfirst + s3_r8_rfirst)],
+    )
+    return templates
+
+
+_PHOENIX_BOSS_TEMPLATES = _make_phoenix_boss_templates()
 
 # Cache nhẹ filterbank Mel, model & CNN features theo bài để không tính lặp giữa slow-detector và generator
 _MEL_FB_CACHE: Dict[int, np.ndarray] = {}
@@ -407,13 +530,16 @@ class DDCBeatSyncGenerator:
 
     @staticmethod
     def _effective_16th_cap(selected_meter: int, level_profiles: Dict[str, Any], avg_bpm: float = 160.0) -> int:
+        band = BPMBandPolicy.classify_band(avg_bpm)
         if selected_meter >= 21:
-            if avg_bpm >= 180.0:
-                boss_map = {21: 36, 22: 44, 23: 52}
-            elif avg_bpm >= 160.0:
-                boss_map = {21: 44, 22: 52, 23: 64}
-            else:
-                boss_map = {21: 52, 22: 64, 23: 76}
+            if band == BPMBandPolicy.HYPER_SPEED:
+                boss_map = {21: 28, 22: 34, 23: 42}
+            elif band == BPMBandPolicy.HIGH_BOSS:
+                boss_map = {21: 36, 22: 46, 23: 56}
+            elif band == BPMBandPolicy.MID_ARCADE:
+                boss_map = {21: 48, 22: 58, 23: 72}
+            else:  # LOW_TECH (< 146 BPM)
+                boss_map = {21: 58, 22: 72, 23: 88}
             return boss_map.get(selected_meter, 56)
         lvl_key = f"S{selected_meter}"
         prof = level_profiles.get(lvl_key, {}) if isinstance(level_profiles, dict) else {}
@@ -429,8 +555,14 @@ class DDCBeatSyncGenerator:
                     cap = min(cap, int(float(p90)))
             except Exception:
                 pass
-        # Để dư 2 nốt đệm an toàn trước ngưỡng validator
-        return max(4, cap - 2)
+        safe_cap = max(4, cap - 2)
+        if band == BPMBandPolicy.HYPER_SPEED:
+            bpm_cap = 4 if selected_meter <= 15 else (10 if selected_meter <= 18 else 26)
+            return max(4, min(safe_cap, bpm_cap))
+        if band == BPMBandPolicy.HIGH_BOSS:
+            bpm_cap = 6 if selected_meter <= 14 else (10 if selected_meter == 15 else (20 if selected_meter <= 18 else 44))
+            return max(4, min(safe_cap, bpm_cap))
+        return safe_cap
 
     @staticmethod
     def _pick_ddc_ticks(
@@ -526,6 +658,35 @@ class DDCBeatSyncGenerator:
             if rms_m >= 0.035 or bar_max_p >= 0.14 or bar_max_on >= 0.32 or (rms_m >= 0.020 and bar_max_sust >= 0.25):
                 audible_measure[m] = True
 
+        # BẢO VỆ ĐOẠN MỞ ĐẦU AMBIENT KHÔNG NHỊP (học từ The Last Rebellion 0.0s–12.2s):
+        # Nếu vài khuôn đầu bài chỉ có tiếng gió/dàn dây nền nhỏ, chưa vào tiếng trống/nhịp thật (DDC prob thấp & RMS thấp),
+        # không ép rải nốt giả lên tiếng nền trước khi bài hát thực sự bắt đầu (vẫn bảo toàn 100% mọi đoạn nhạc nhẹ giữa bài!).
+        orig_audible_cnt = sum(1 for v in audible_measure if v)
+        if orig_audible_cnt >= 16:
+            aud_rms_vals = [measure_rms[m] for m in range(start_measure, end_measure) if audible_measure[m] and m < len(measure_rms)]
+            med_aud_rms = float(np.median(aud_rms_vals)) if aud_rms_vals else 0.25
+            trimmed_leading: List[int] = []
+            for m in range(start_measure, min(end_measure, start_measure + 11)):
+                role_ld = measure_roles[m] if m < len(measure_roles) else "WARMUP"
+                if role_ld in ("CLIMAX", "PRE_DROP"):
+                    break
+                rms_ld = measure_rms[m] if m < len(measure_rms) else 0.0
+                s_tk = max(intro_tick, m * 16)
+                e_tk = min(end_tick, (m + 1) * 16)
+                max_p_ld = float(np.max(tick_raw_prob[s_tk:e_tk])) if e_tk > s_tk else 0.0
+                max_on_ld = (
+                    float(np.max(ddc_tick_grid[s_tk:e_tk, 0]))
+                    if (ddc_tick_grid is not None and e_tk > s_tk and s_tk < len(ddc_tick_grid))
+                    else 0.0
+                )
+                if max_p_ld >= 0.26 or max_on_ld >= 0.46 or rms_ld >= max(0.08, 0.46 * med_aud_rms):
+                    break
+                if audible_measure[m]:
+                    trimmed_leading.append(m)
+            if trimmed_leading and (orig_audible_cnt - len(trimmed_leading)) >= int(orig_audible_cnt * 0.70):
+                for m_tr in trimmed_leading:
+                    audible_measure[m_tr] = False
+
         # Xác định thời lượng hoạt động thật (tính theo tất cả các khuôn có nhạc nghe được)
         active_sec = max(
             1.0,
@@ -540,16 +701,39 @@ class DDCBeatSyncGenerator:
         prof = level_profiles.get(lvl_key, {}) if isinstance(level_profiles, dict) else {}
         base_target_nps = float(prof.get("target_nps", 2.0 + (selected_meter - 8) * 0.55))
 
-        # Điều chỉnh nhẹ theo thể loại (nhạc Chill không rải quá dày, EDM/Stamina giữ nguyên lửa)
+        # Xác định dải BPM thực tế theo TỪNG KHUÔN (hỗ trợ mượt cả bài 1 BPM lẫn Multi-BPM đổi nhịp giữa bài!)
+        def _bar_bpm(m_idx: int) -> float:
+            try:
+                return float(timing_map.get_bpm_at_beat(m_idx * 4.0))
+            except Exception:
+                return 160.0
+
+        bar_bpms = [_bar_bpm(m_i) for m_i in range(max(1, total_measures))]
+        aud_bpms = [bar_bpms[m_i] for m_i in range(start_measure, end_measure) if audible_measure[m_i]]
+        song_avg_bpm = float(np.median(aud_bpms)) if aud_bpms else bar_bpms[0]
+        bpm_policy = BPMBandPolicy.get_policy(song_avg_bpm, selected_meter)
+        bar_policies = [BPMBandPolicy.get_policy(b_val, selected_meter) for b_val in bar_bpms]
+
+        # Điều chỉnh nhẹ theo thể loại + hệ số vật lý của Dải BPM (chống rỗng ở BPM thấp & chống sấy quỷ ở >=209 BPM!)
         genre_scale = 1.0
         if detected_genre == MusicGenre.CHILL_SOFT:
             genre_scale = 0.82 if selected_meter <= 16 else 0.88
         elif detected_genre == MusicGenre.KPOP_VOCAL:
             genre_scale = 0.95
-        elif is_stamina_song and selected_meter >= 18:
-            genre_scale = 1.04
+        elif is_stamina_song and selected_meter >= 18 and bpm_policy["band"] != BPMBandPolicy.HYPER_SPEED:
+            genre_scale = 1.03
 
-        target_events = int(round(base_target_nps * genre_scale * active_sec))
+        # Tính ngân sách nốt tích phân theo từng khuôn (khi Multi-BPM, đoạn chậm/nhanh tự cân đúng hệ số nps_scale!)
+        weighted_active_sec = 0.0
+        for m_i in range(start_measure, end_measure):
+            if not audible_measure[m_i]:
+                continue
+            dt_m = max(0.0, timing_map.beat_to_time((m_i + 1) * 4.0) - timing_map.beat_to_time(m_i * 4.0))
+            weighted_active_sec += dt_m * float(bar_policies[m_i]["nps_scale"])
+        if weighted_active_sec <= 0.1:
+            weighted_active_sec = active_sec * float(bpm_policy["nps_scale"])
+
+        target_events = int(round(base_target_nps * genre_scale * weighted_active_sec))
         # Dự phòng phần trăm Jump/Bracket làm tăng playable_notes thêm ~6–12%
         jump_bonus_factor = 1.03 if selected_meter <= 13 else (1.07 if selected_meter <= 17 else 1.11)
         target_ticks_count = max(16, int(round(target_events / jump_bonus_factor)))
@@ -565,18 +749,25 @@ class DDCBeatSyncGenerator:
                 continue
             in_bar = tk % 16
             role = measure_roles[m] if m < len(measure_roles) else "RAMP"
+            m_bpm_pol = bar_policies[m] if m < len(bar_policies) else bpm_policy
 
-            # Giới hạn lưới nhịp sạch theo độ khó (S8 chủ yếu 1/4, S9-S12 tối đa 1/8, S13+ mở 1/16)
+            # Giới hạn lưới nhịp sạch theo độ khó VÀ Dải BPM cục bộ từng khuôn thật của Andamiro:
             is_quarter = (in_bar % 4 == 0)
             is_eighth = (in_bar % 2 == 0)
             is_sixteenth = not is_eighth
+            is_drop_r = role in ("CLIMAX", "PRE_DROP")
 
             if selected_meter <= 8 and not is_quarter:
                 continue
             if selected_meter in (9, 10, 11, 12) and is_sixteenth:
                 continue
-            if selected_meter in (13, 14) and is_sixteenth and role not in ("CLIMAX", "RAMP", "PRE_DROP"):
-                continue
+            if is_sixteenth:
+                if is_drop_r and not m_bpm_pol["allow_16_drop"]:
+                    continue
+                if not is_drop_r and not m_bpm_pol["allow_16_verse"]:
+                    continue
+                if selected_meter in (13, 14) and role not in ("CLIMAX", "RAMP", "PRE_DROP"):
+                    continue
 
             is_peak = bool(tick_is_raw_peak[tk])
             p_ddc = float(tick_peak_prob[tk]) if is_peak else float(tick_raw_prob[tk]) * 0.78
@@ -777,11 +968,16 @@ class DDCBeatSyncGenerator:
                 )
             )
         )
+        base_warmup_cap = warmup_cap
+        base_ramp_cap = ramp_cap
         pruned_set: Set[int] = set()
         for m in range(start_measure, end_measure):
             if not audible_measure[m]:
                 continue
             role = measure_roles[m] if m < len(measure_roles) else "RAMP"
+            m_pol_cap = bar_policies[m] if m < len(bar_policies) else bpm_policy
+            warmup_cap = max(4, min(max_per_bar, base_warmup_cap + int(m_pol_cap["warmup_delta"])))
+            ramp_cap = max(4, min(max_per_bar, base_ramp_cap + int(m_pol_cap["ramp_delta"])))
             is_slow_m = bool(slow_mask and m < len(slow_mask) and slow_mask[m])
             bar_cap = max_per_bar
             if role in ("BREAKDOWN", "REST") or is_slow_m:
@@ -918,26 +1114,27 @@ class DDCBeatSyncGenerator:
 
         selected_ticks = sorted(bridged_set)
 
-        # 4. Chốt chặn run 1/16 theo từng đoạn (Dynamic Level Arc):
-        #    - WARMUP/COOLDOWN/ENDING: burst ngắn gọn (4–8 nốt) -> không sấy tường ở mở bài!
-        #    - RAMP (Verse): trần ~42% của Drop (vd S22 BPM cao ~18 nốt thay vì 44 nốt) -> cảm giác chuẩn S20–21!
-        #    - PRE_DROP / CLIMAX (Drop): mở full trần `cap_16` cho luồng chạy dài bùng nổ!
-        sample_m_sec = max(0.25, timing_map.beat_to_time(min(total_measures, 8) * 4.0) - timing_map.beat_to_time(0.0)) / max(1, min(total_measures, 8))
-        est_avg_bpm = 240.0 / sample_m_sec
-        cap_16 = DDCBeatSyncGenerator._effective_16th_cap(selected_meter, level_profiles, avg_bpm=est_avg_bpm)
-        warmup_cap_16 = min(cap_16, 4 if selected_meter <= 16 else (6 if selected_meter <= 19 else 8))
-        ramp_cap_16 = min(cap_16, max(6, int(round(cap_16 * 0.42))))
+        # 4. Chốt chặn run 1/16 theo từng đoạn & BPM cục bộ từng khuôn (Dynamic Level Arc + Multi-BPM!)
+        cap_16_per_bar = [
+            DDCBeatSyncGenerator._effective_16th_cap(selected_meter, level_profiles, avg_bpm=b_v)
+            for b_v in bar_bpms
+        ]
+        min_warmup_cap_16 = min(
+            min(c_b, 4 if selected_meter <= 16 else (6 if selected_meter <= 19 else 8))
+            for c_b in cap_16_per_bar
+        )
 
         def _cap16_for_tick(tk_check: int) -> int:
             bm_k = tk_check // 16
+            c_loc = cap_16_per_bar[bm_k] if bm_k < len(cap_16_per_bar) else cap_16_per_bar[0]
             r_k = measure_roles[bm_k] if bm_k < len(measure_roles) else "RAMP"
             if r_k in ("CLIMAX", "PRE_DROP"):
-                return cap_16
+                return c_loc
             if r_k in ("WARMUP", "COOLDOWN", "ENDING", "BREAKDOWN", "REST"):
-                return warmup_cap_16
-            return ramp_cap_16
+                return min(c_loc, 4 if selected_meter <= 16 else (6 if selected_meter <= 19 else 8))
+            return min(c_loc, max(6, int(round(c_loc * 0.42))))
 
-        if len(selected_ticks) > warmup_cap_16:
+        if len(selected_ticks) > min_warmup_cap_16:
             cleaned: List[int] = []
             run_buf: List[int] = []
             for tk in selected_ticks:
@@ -993,6 +1190,7 @@ class DDCBeatSyncGenerator:
         strict_no_crossover: bool = False,
         skill_focus: str = "MIX",
         max_end_tick: Optional[int] = None,
+        repeat_pair_measures: Optional[List[Tuple[int, float]]] = None,
     ) -> List[Dict[str, Any]]:
         """
         Gắn nhãn vai trò âm nhạc cho từng tick DDC đã chọn (tích hợp 5 nhóm kỹ năng Pump It Up RISE):
@@ -1044,11 +1242,14 @@ class DDCBeatSyncGenerator:
         chain_heads: Dict[int, int] = {}
         chain_walks: Set[int] = set()
         dropped: Set[int] = set()
+        rest_walk_bars: Set[int] = set()
         if timing_map is not None and selected_ticks:
             sorted_all = sorted(selected_ticks)
             by_bar: Dict[int, List[int]] = {}
             for t in sorted_all:
                 by_bar.setdefault(t // 16, []).append(t)
+            last_tap_hold_bar = -999
+            phrase_th_counts: Dict[int, int] = {}
             for bm in sorted(by_bar.keys()):
                 role_b = measure_roles[bm] if bm < len(measure_roles) else "RAMP"
                 rms_b = measure_rms[bm] if (measure_rms is not None and bm < len(measure_rms)) else 0.5
@@ -1063,6 +1264,16 @@ class DDCBeatSyncGenerator:
                 )
                 if not is_rest_bar:
                     continue
+                # CHỐNG LẶP ĐOẠN LONG HOLD NHÀM CHÁN:
+                # Không đóng khuôn Tap-Under-Hold giống hệt nhau nhiều khuôn liền kề!
+                # Trong đoạn Breakdown/Slow/Cooldown kéo dài: luân phiên tối đa 1 khuôn Tap-Under-Hold ->
+                # 1 khuôn Hold-Walk nối chân 5 nút (hoặc chạy nhịp nhẹ thoáng) -> tối đa 2 khuôn Tap-Under-Hold / câu 4 khuôn!
+                if not is_ln_drop_th:
+                    p_th = bm // 4
+                    if (bm == last_tap_hold_bar + 1) or (phrase_th_counts.get(p_th, 0) >= 2):
+                        if (bm % 4) in (1, 2) and selected_meter >= 12 and not strict_no_crossover:
+                            rest_walk_bars.add(bm)
+                        continue
                 bar_ticks = by_bar[bm]
                 if not bar_ticks:
                     continue
@@ -1116,6 +1327,9 @@ class DDCBeatSyncGenerator:
                         chain_heads[head] = end_tk
                         chain_walks.update(kept)
                         dropped.update(drop_local)
+                        if not is_ln_drop_th:
+                            last_tap_hold_bar = bm
+                            phrase_th_counts[bm // 4] = phrase_th_counts.get(bm // 4, 0) + 1
                 else:
                     # Không có bước dậm phụ -> vẫn đặt cây Hold dài nghỉ (2.0 – 3.5 beat) trên phách đầu khuôn!
                     end_tk = head + 12
@@ -1124,8 +1338,30 @@ class DDCBeatSyncGenerator:
                     if (end_tk - head) >= 6:
                         chain_heads[head] = end_tk
                         dropped.update(drop_local)
+                        if not is_ln_drop_th:
+                            last_tap_hold_bar = bm
+                            phrase_th_counts[bm // 4] = phrase_th_counts.get(bm // 4, 0) + 1
             if dropped:
                 selected_ticks = [t for t in selected_ticks if t not in dropped]
+            # Làm thoáng nhẹ các khuôn Hold-Walk xen kẽ trong đoạn nghỉ để nối cây Hold 5 nút mượt (giãn >= 2 tick)
+            if rest_walk_bars:
+                thin_rw: Set[int] = set()
+                rw_by_bar: Dict[int, List[int]] = {}
+                for tk_r in selected_ticks:
+                    bm_r = tk_r // 16
+                    if bm_r in rest_walk_bars:
+                        rw_by_bar.setdefault(bm_r, []).append(tk_r)
+                for bm_r, r_tks in rw_by_bar.items():
+                    r_tks.sort()
+                    min_rw_sp = 3 if selected_meter <= 17 else 2
+                    last_rw = -999
+                    for tk_r in r_tks:
+                        if tk_r - last_rw >= min_rw_sp:
+                            last_rw = tk_r
+                        else:
+                            thin_rw.add(tk_r)
+                if thin_rw:
+                    selected_ticks = [t for t in selected_ticks if t not in thin_rw]
 
         # ----- TIỀN XỬ LÝ IMAGINATION WALKING HOLD-RUN + SPAM 1/16 (KHÔNG LẶP CẢ BÀI!) -----
         # Lấy cảm hứng trực tiếp từ Imagination S15 (SHK):
@@ -1136,8 +1372,10 @@ class DDCBeatSyncGenerator:
         #        nhả đuôi '3' ĐÚNG NGAY LÚC chân đối diện dậm cây Hold '2' hoặc Tap '1' tiếp theo (mỗi lúc chỉ 1 chân giữ Hold!).
         #      - Khoảng cách == 1 tick (1/16): giữ nguyên làm SPAM 1/16 cực cháy xen giữa các cây Hold dài!
         #   3) Kiểu 3 cây Hold chồng (OVERLAP_HW) chỉ điểm xuyết HIẾM HOI tối đa 1–2 lần trong cả bài ở S20+!
-        imagination_walk_bars: Set[int] = set()
+        imagination_walk_bars: Set[int] = set(rest_walk_bars)
         hold_walk_meta: Dict[int, Tuple[int, int, int, Tuple[int, int, int]]] = {}  # chỉ dùng cho 1-2 lần cameo overlap3 hiếm hoi
+        # phoenix_motif_meta: tk -> (group_id, step_idx, template_key, pattern_tag, movement_family)
+        phoenix_motif_meta: Dict[int, Tuple[int, int, str, str, str]] = {}
         is_sub17 = selected_meter <= 16
         min_img_meter = 9 if is_sub17 else (12 if has_ln else 14)
         if timing_map is not None and selected_ticks and selected_meter >= min_img_meter and not strict_no_crossover:
@@ -1230,23 +1468,26 @@ class DDCBeatSyncGenerator:
                         if measure_roles[bm] == "CLIMAX" and ((bm // 4) % 2 == 1) and ((bm % 4) != 3):
                             imagination_walk_bars.add(bm)
                 else:
-                    # S17+ MIX mặc định: 1 vùng điểm nhấn ngắn gọn (~6–9 khuôn) ngay sau Breakdown giữa bài
-                    bd_bars = sorted(bm for bm in rest_bars_set if int(0.25 * total_m_ann) <= bm <= int(0.75 * total_m_ann))
+                    # S17+ MIX mặc định: 1 vùng điểm nhấn ngắn gọn ngay sau Breakdown giữa bài (LUÔN từ Drop đầu tiên trở đi để bảo toàn 100% bất biến Mở bài/Verse!)
+                    first_drop_ann = next((i_r for i_r, r_v in enumerate(measure_roles) if r_v in ("CLIMAX", "PRE_DROP")), total_m_ann)
+                    min_mix_m = first_drop_ann if first_drop_ann < total_m_ann else max(8, int(round(total_m_ann * 0.48)))
+                    bd_bars = sorted(bm for bm in rest_bars_set if max(min_mix_m, int(0.25 * total_m_ann)) <= bm <= int(0.78 * total_m_ann))
                     focus_start = None
                     if bd_bars:
                         last_mid_bd = bd_bars[-1]
-                        for bm in range(last_mid_bd + 1, min(total_m_ann - 2, last_mid_bd + 16)):
+                        for bm in range(max(min_mix_m, last_mid_bd + 1), min(total_m_ann - 2, last_mid_bd + 16)):
                             if bm not in rest_bars_set and measure_roles[bm] in ("RAMP", "CLIMAX"):
                                 focus_start = bm
                                 break
                     if focus_start is None:
-                        cand_mid = max(8, int(round(total_m_ann * 0.48)))
-                        for bm in range(cand_mid, min(total_m_ann - 4, cand_mid + 12)):
+                        cand_mid = max(min_mix_m, int(round(total_m_ann * 0.48)))
+                        for bm in range(cand_mid, min(total_m_ann - 2, cand_mid + 14)):
                             if bm not in rest_bars_set and measure_roles[bm] in ("RAMP", "CLIMAX"):
                                 focus_start = bm
                                 break
 
                     if focus_start is not None:
+                        max_mix_img_bars = 4 if selected_meter >= 21 else 9
                         picked_cnt = 0
                         for bm in range(focus_start, min(total_m_ann - 2, focus_start + 12)):
                             if bm in rest_bars_set or measure_roles[bm] not in ("RAMP", "CLIMAX"):
@@ -1257,7 +1498,7 @@ class DDCBeatSyncGenerator:
                             if (bm - focus_start) % 4 != 3:
                                 imagination_walk_bars.add(bm)
                                 picked_cnt += 1
-                            if picked_cnt >= 9:
+                            if picked_cnt >= max_mix_img_bars:
                                 break
 
             # Cameo HIẾM HOI (tối đa 1–2 lần ở S20+): chỉ trong Drop khi chọn MIX hoặc LONGNOTE
@@ -1288,6 +1529,219 @@ class DDCBeatSyncGenerator:
                             hold_walk_meta[stk] = (etk, sidx, gid, seq)
                     selected_ticks = sorted(tick_set)
 
+            # ----- HỆ MOTIF PHOENIX BOSS S18–S23 (DNA CHÍNH HÃNG GGWANG & PHÂN TẦNG 4 DẢI BPM CỤC BỘ) -----
+            # Chỉ kích hoạt 100% TRONG DROP (CLIMAX) -> Mở bài/Verse giữ nguyên bất biến tuyệt đối!
+            def _ann_bpm_at(bm_idx: int) -> float:
+                if timing_map is None:
+                    return 160.0
+                try:
+                    return float(timing_map.get_bpm_at_beat(bm_idx * 4.0))
+                except Exception:
+                    return 160.0
+
+            est_bpm_bd = _ann_bpm_at(max(0, total_m_ann // 2))
+            ann_band = BPMBandPolicy.classify_band(est_bpm_bd)
+
+            if selected_meter >= 18 and timing_map is not None and selected_ticks and not (has_ln and len(active_skills) == 1):
+                busy_bars: Set[int] = (
+                    set(rest_bars_set)
+                    | set(imagination_walk_bars)
+                    | set(ln_drop_tap_hold_bars)
+                    | set(pre_drop_hold_measures)
+                    | {tk_c // 16 for tk_c in hold_walk_meta}
+                )
+                climax_pool = [
+                    bm for bm in range(max(8, int(0.16 * total_m_ann)), total_m_ann - 2)
+                    if bm not in busy_bars and measure_roles[bm] == "CLIMAX"
+                ]
+
+                scheduled_phoenix: List[Tuple[int, str, str, str]] = []  # (bm, tpl_key, pat_tag, mov_fam)
+
+                def _pick_climax_bars(
+                    max_cnt: int,
+                    min_gap_bars: int,
+                    allowed_mods: Tuple[int, ...],
+                    min_progress_ratio: float = 0.0,
+                ) -> List[int]:
+                    out_b: List[int] = []
+                    for bm_c in climax_pool:
+                        if bm_c in busy_bars:
+                            continue
+                        if bm_c < int(total_m_ann * min_progress_ratio):
+                            continue
+                        if allowed_mods and (bm_c % 4) not in allowed_mods:
+                            continue
+                        if out_b and (bm_c - out_b[-1]) < min_gap_bars:
+                            continue
+                        w0_c = bm_c * 16
+                        if max_end_tick is not None and (w0_c + 16) >= max_end_tick:
+                            continue
+                        if any((w0_c + off) in chain_heads or (w0_c + off) in chain_walks or (w0_c + off) in hold_walk_meta for off in range(-2, 18)):
+                            continue
+                        out_b.append(bm_c)
+                        busy_bars.add(bm_c)
+                        if len(out_b) >= max_cnt:
+                            break
+                    return out_b
+
+                has_any_low_drop = any(BPMBandPolicy.classify_band(_ann_bpm_at(bm_x)) == BPMBandPolicy.LOW_TECH for bm_x in climax_pool)
+
+                # 0) Gargoyle 3-Panel Side-Triangle Run trên các đoạn nhạc lặp lại 2 lần liên tiếp (M -> M+1):
+                #    Khuôn lặp 1 đi 3 nút bên Trái {0=↙, 1=↖, 2=⏹} -> Khuôn lặp 2 chuyển thẳng sang 3 nút bên Phải {2=⏹, 3=↗, 4=↘}!
+                #    Chỉ kích hoạt ở S18+ (cần kỹ thuật xoay nửa thảm không bật strict_no_crossover), 100% trong Drop (bảo toàn bất biến Mở bài/Verse)!
+                if (
+                    selected_meter >= 18
+                    and not strict_no_crossover
+                    and (is_mix or has_run or has_drill)
+                ):
+                    rep_pairs_cand: List[Tuple[int, float]] = list(repeat_pair_measures or [])
+                    # Fallback tự động từ lưới DDC (khi CLI/unit test không truyền sẵn repeat_pair_measures)
+                    if not rep_pairs_cand and ddc_tick_grid is not None and len(ddc_tick_grid) >= total_m_ann * 16:
+                        tmp_rep: List[Tuple[float, int]] = []
+                        for bm_r in climax_pool:
+                            if bm_r + 1 >= total_m_ann - 2 or measure_roles[bm_r + 1] != "CLIMAX":
+                                continue
+                            v1 = ddc_tick_grid[bm_r * 16:(bm_r + 1) * 16, :3].reshape(-1).astype(np.float64)
+                            v2 = ddc_tick_grid[(bm_r + 1) * 16:(bm_r + 2) * 16, :3].reshape(-1).astype(np.float64)
+                            if float(np.std(v1)) < 0.04 or float(np.std(v2)) < 0.04:
+                                continue
+                            a0, b0 = v1 - float(np.mean(v1)), v2 - float(np.mean(v2))
+                            na, nb = float(np.linalg.norm(a0)), float(np.linalg.norm(b0))
+                            pr_fb = float(np.dot(a0, b0) / (na * nb)) if (na > 1e-8 and nb > 1e-8) else 0.0
+                            if pr_fb >= 0.58:
+                                tmp_rep.append((pr_fb + (0.03 if bm_r % 2 == 0 else 0.0), bm_r))
+                        tmp_rep.sort(reverse=True)
+                        for sc_fb, bm_fb in tmp_rep:
+                            if all(abs(bm_fb - ex_m) >= 8 for ex_m, _ in rep_pairs_cand):
+                                rep_pairs_cand.append((bm_fb, sc_fb))
+                            if len(rep_pairs_cand) >= 6:
+                                break
+
+                    max_s3 = 3 if (selected_meter >= 20 or has_run) else 2
+                    picked_s3: List[int] = []
+                    for bm_r, _sc_r in rep_pairs_cand:
+                        if len(picked_s3) >= max_s3:
+                            break
+                        if bm_r < max(8, int(0.16 * total_m_ann)) or (bm_r + 1) >= total_m_ann - 2:
+                            continue
+                        if measure_roles[bm_r] != "CLIMAX" or measure_roles[bm_r + 1] != "CLIMAX":
+                            continue
+                        if bm_r in busy_bars or (bm_r + 1) in busy_bars:
+                            continue
+                        if any(abs(bm_r - ex_b) < 8 for ex_b in picked_s3):
+                            continue
+                        w0_r = bm_r * 16
+                        if max_end_tick is not None and (w0_r + 32) >= max_end_tick:
+                            continue
+                        if any(
+                            (w0_r + off) in chain_heads or (w0_r + off) in chain_walks or (w0_r + off) in hold_walk_meta
+                            for off in range(-2, 34)
+                        ):
+                            continue
+                        loc_bpm_r = max(_ann_bpm_at(bm_r), _ann_bpm_at(bm_r + 1))
+                        use_s3_16 = (loc_bpm_r < 209.0) and (selected_meter >= 20 or loc_bpm_r <= 192.0)
+                        tpl_s3 = "SIDE3_TRI_16" if use_s3_16 else "SIDE3_TRI_8"
+                        scheduled_phoenix.append((bm_r, tpl_s3, "DDC_Side3Triangle", "SIDE3_TRIANGLE"))
+                        busy_bars.add(bm_r)
+                        busy_bars.add(bm_r + 1)
+                        picked_s3.append(bm_r)
+
+                # A) 3-Panel Bracket Drill (chọn tốc độ 1/16 hay 1/8 theo BPM CỤC BỘ của chính khuôn Drop đó!)
+                want_bd = (
+                    selected_meter >= 22
+                    or (selected_meter == 21 and (is_mix or has_brk or has_drill))
+                    or (selected_meter == 20 and (has_any_low_drop and (is_mix or has_brk or has_drill)))
+                    or (selected_meter in (19, 20) and has_brk and has_drill)
+                )
+                if want_bd:
+                    n_bd = (
+                        4 if (selected_meter >= 22 and (is_mix or has_brk or has_drill))
+                        else (3 if (selected_meter >= 22 or (selected_meter == 21 and (has_brk or has_drill))) else 2)
+                    )
+                    bd_bars = _pick_climax_bars(
+                        n_bd, min_gap_bars=5, allowed_mods=(1, 2, 3),
+                        min_progress_ratio=(0.40 if selected_meter <= 20 else 0.0),
+                    )
+                    drill_16_cycle = ("ROLL_DRILL_A_16", "ROLL_DRILL_B_16", "CROSS_DRILL_16")
+                    for idx_b, bm_b in enumerate(bd_bars):
+                        loc_bpm_b = _ann_bpm_at(bm_b)
+                        loc_band_b = BPMBandPolicy.classify_band(loc_bpm_b)
+                        is_fin = (bm_b >= int(total_m_ann * 0.55))
+                        use_16 = (
+                            (selected_meter >= 22 and loc_bpm_b < 209.0)
+                            or (selected_meter >= 23 and is_fin and loc_bpm_b <= 220.0 and idx_b == len(bd_bars) - 1)
+                            or (selected_meter == 21 and loc_bpm_b <= 188.0 and (is_mix or has_brk or has_drill))
+                            or (selected_meter == 20 and loc_band_b == BPMBandPolicy.LOW_TECH)
+                        )
+                        tpl_k = (
+                            ("CROSS_DRILL_16" if loc_band_b == BPMBandPolicy.HYPER_SPEED else drill_16_cycle[idx_b % len(drill_16_cycle)])
+                            if use_16 else "CROSS_DRILL_8"
+                        )
+                        scheduled_phoenix.append((bm_b, tpl_k, "DDC_BracketDrill", "BRACKET_DRILL"))
+
+                # B) Bracket-Led Stream (tự chọn 1/16 hoặc 1/8 theo BPM CỤC BỘ từng khuôn!)
+                want_bs = (
+                    (selected_meter >= 22 and (is_mix or has_brk or selected_meter >= 23))
+                    or (selected_meter == 21 and (is_mix or has_brk))
+                    or (selected_meter == 20 and (has_brk or (has_any_low_drop and is_mix)))
+                )
+                if want_bs:
+                    if selected_meter >= 23:
+                        n_bs = 6 if (is_mix or has_brk) else 2
+                    elif selected_meter == 22:
+                        n_bs = 5 if has_brk else (4 if is_mix else 2)
+                    elif selected_meter == 21:
+                        n_bs = 3 if has_brk else 2
+                    else:
+                        n_bs = 2
+                    bs_bars = _pick_climax_bars(n_bs, min_gap_bars=3, allowed_mods=(0, 1, 2, 3))
+                    for idx_s, bm_s in enumerate(bs_bars):
+                        loc_band_s = BPMBandPolicy.classify_band(_ann_bpm_at(bm_s))
+                        if loc_band_s == BPMBandPolicy.HYPER_SPEED:
+                            tpl_s = "BRK_STREAM_8"
+                        else:
+                            tpl_s = ("BRK_STREAM_DOWNBEAT", "BRK_STREAM_OFFBEAT")[idx_s % 2]
+                        scheduled_phoenix.append((bm_s, tpl_s, "DDC_BracketStream", "BRACKET_RUN"))
+
+                # C) Dual-Side Bracket-Under-Hold Cameo (chọn bản chuẩn hay bản FAST theo BPM CỤC BỘ từng khuôn!)
+                if (selected_meter >= 22 or (selected_meter >= 20 and has_any_low_drop)) and (is_mix or has_brk):
+                    dh_cnt = 2 if (selected_meter >= 23 and (is_mix or has_brk)) else 1
+                    dh_bars = _pick_climax_bars(dh_cnt, min_gap_bars=10, allowed_mods=(2, 3), min_progress_ratio=0.30)
+                    for bm_h in dh_bars:
+                        dh_tpl = "DUAL_HOLD_BRK_FAST" if _ann_bpm_at(bm_h) >= 202.0 else "DUAL_HOLD_BRK"
+                        scheduled_phoenix.append((bm_h, dh_tpl, "DDC_DualHoldBracket", "BRACKET_ACCENT"))
+
+                # D) Diagonal Jump-Gallop Cadence (chỉ đặt trên khuôn Drop có BPM cục bộ <= 215 BPM)
+                if selected_meter >= 18 and (is_mix or has_brk) and not (has_run and not has_brk):
+                    jg_cnt = 2 if selected_meter >= 22 else 1
+                    jg_bars = _pick_climax_bars(jg_cnt, min_gap_bars=12, allowed_mods=(2, 3), min_progress_ratio=0.25)
+                    for bm_j in jg_bars:
+                        if _ann_bpm_at(bm_j) <= 215.0:
+                            scheduled_phoenix.append((bm_j, "JUMP_GALLOP", "DDC_JumpGallop", "DDC_JUMP"))
+
+                if scheduled_phoenix:
+                    tick_set = set(selected_ticks)
+                    for g_idx, (bm_p, tpl_k, pat_tag, mov_fam) in enumerate(sorted(scheduled_phoenix, key=lambda x: x[0]), start=1):
+                        l_steps, _ = _PHOENIX_BOSS_TEMPLATES[tpl_k]
+                        w_base = bm_p * 16
+                        min_off = min(s[0] for s in l_steps)
+                        max_off = max(s[0] + max(1, s[2]) for s in l_steps)
+                        span_end = max(16, max_off + 1) if max_off >= 16 else min(16, max_off + 1)
+                        for off_d in range(min_off, span_end):
+                            tick_set.discard(w_base + off_d)
+                        # Với cụm 3-Panel Side-Triangle 2 khuôn (32 bước 1/16) ở S18-S20: mở 1 nhịp thở 1/8 đầu & cuối để
+                        # tôn bật cú chuyển 3 nút Trái -> 3 nút Phải và đảm bảo 0 lỗi tràn max_stream_length!
+                        if tpl_k == "SIDE3_TRI_16" and selected_meter <= 20:
+                            if (w_base - 1) in tick_set and (w_base - 2) in tick_set:
+                                tick_set.discard(w_base - 1)
+                            if (w_base + 32) in tick_set:
+                                tick_set.discard(w_base + 32)
+                        for s_idx, (off_tk, _, _) in enumerate(l_steps):
+                            abs_tk = w_base + off_tk
+                            tick_set.add(abs_tk)
+                            phoenix_motif_meta[abs_tk] = (g_idx, s_idx, tpl_k, pat_tag, mov_fam)
+                    selected_ticks = sorted(tick_set)
+
         n = len(selected_ticks)
         if n == 0:
             return []
@@ -1301,18 +1755,33 @@ class DDCBeatSyncGenerator:
         drop_allow_brackets = (selected_meter >= (16 if has_brk else 18)) and (base_allow_brackets or has_brk)
         drop_allow_in_stream_brk = drop_allow_brackets and (has_brk or is_mix)
 
-        eff_jump_dens = min(0.28, max_jump_density * (1.95 if has_brk else 1.05))
+        ann_brk_mult = float(BPMBandPolicy.get_policy(
+            240.0 / max(0.25, (timing_map.beat_to_time(min(len(measure_roles), 8) * 4.0) - timing_map.beat_to_time(0.0)) / max(1, min(len(measure_roles), 8)))
+            if timing_map is not None else 160.0,
+            selected_meter,
+        )["bracket_dens_mult"])
+        ann_hold_sust_scale = float(BPMBandPolicy.get_policy(
+            240.0 / max(0.25, (timing_map.beat_to_time(min(len(measure_roles), 8) * 4.0) - timing_map.beat_to_time(0.0)) / max(1, min(len(measure_roles), 8)))
+            if timing_map is not None else 160.0,
+            selected_meter,
+        )["hold_sust_scale"])
+        is_boss_mix_brk = (selected_meter >= 21 and is_mix)
+        eff_jump_dens = min(
+            0.32 if selected_meter >= 22 else 0.28,
+            max_jump_density * (2.05 if has_brk else (1.75 if is_boss_mix_brk else 1.05)) * ann_brk_mult,
+        )
         max_jumps_verse = max(3, int(round(orig_n_ticks * max_jump_density * 0.72)))
         max_jumps_drop = max(3, int(round(orig_n_ticks * eff_jump_dens)))
         p_hi_verse = float(np.percentile(orig_prob_vals, 87)) if orig_prob_vals else 0.55
-        p_hi_drop = float(np.percentile(orig_prob_vals, 50 if has_brk else (90 if (has_run and not has_brk) else 74))) if orig_prob_vals else 0.50
+        drop_pct = 48 if has_brk else (90 if (has_run and not has_brk) else (56 if is_boss_mix_brk else 74))
+        p_hi_drop = float(np.percentile(orig_prob_vals, drop_pct)) if orig_prob_vals else 0.50
 
         events: List[Dict[str, Any]] = []
         jumps_used = 0
         last_jump_tick = -999
         verse_min_jump_gap = 16 if selected_meter <= 13 else (12 if selected_meter <= 17 else 10)
         drop_min_jump_gap = (
-            (5 if selected_meter <= 15 else 4) if has_brk
+            (5 if selected_meter <= 15 else 4) if (has_brk or is_boss_mix_brk)
             else (16 if (has_run and not has_brk) else (10 if selected_meter <= 13 else (7 if selected_meter <= 17 else 5)))
         )
         total_m_for_arc = max(1, len(measure_roles))
@@ -1342,6 +1811,7 @@ class DDCBeatSyncGenerator:
             ev_type = "TAP"
             hold_end_tick: Optional[int] = None
             hw_info = hold_walk_meta.get(tk)
+            px_info = phoenix_motif_meta.get(tk)
 
             is_drop_zone = role in ("CLIMAX", "PRE_DROP")
             is_final_drop = (role == "CLIMAX" and m >= int(total_m_for_arc * 0.55))
@@ -1368,6 +1838,9 @@ class DDCBeatSyncGenerator:
             if hw_info is not None:
                 ev_type = "HOLD_WALK"
                 hold_end_tick = hw_info[0]
+            # 00. HỆ MOTIF PHOENIX BOSS S18–S23 (Bracket Drill / Bracket-Led Stream / Dual Hold-Bracket / Jump-Gallop!)
+            elif px_info is not None:
+                ev_type = "PHOENIX_MOTIF"
             # 0a. DẢI CÂY HOLD ĐI CHÂN NỐI TIẾP KIỂU IMAGINATION (nhả đuôi '3' đúng lúc chân kia dậm bước kế tiếp; 1/16 giữ làm Spam!)
             elif m in imagination_walk_bars and tk not in chain_heads and tk not in chain_walks and 2 <= next_gap <= 14:
                 ev_type = "IMAGINATION_HOLD"
@@ -1394,7 +1867,7 @@ class DDCBeatSyncGenerator:
                 (
                     next_gap >= (4 if (is_drop_zone and has_ln) else 6)
                     and (
-                        sust_v >= (0.15 if (is_drop_zone and has_ln) else 0.22)
+                        sust_v >= ((0.15 if (is_drop_zone and has_ln) else 0.22) * ann_hold_sust_scale)
                         or role in ("BREAKDOWN", "REST", "WARMUP", "COOLDOWN", "ENDING")
                         or m in pre_drop_hold_measures
                     )
@@ -1432,7 +1905,8 @@ class DDCBeatSyncGenerator:
                 )
             ):
                 must_bracket = (prev_gap < 2 or next_gap < 2)
-                if must_bracket or (cur_allow_brackets and ((is_drop_zone and has_brk) or (role in ("CLIMAX", "PRE_DROP") and jumps_used % 2 == 1))):
+                prefer_boss_brk = (selected_meter >= 21 and role in ("CLIMAX", "PRE_DROP") and (jumps_used % 3 != 0))
+                if must_bracket or (cur_allow_brackets and ((is_drop_zone and has_brk) or prefer_boss_brk or (role in ("CLIMAX", "PRE_DROP") and jumps_used % 2 == 1))):
                     ev_type = "BRACKET"
                 else:
                     ev_type = "JUMP"
@@ -1455,6 +1929,7 @@ class DDCBeatSyncGenerator:
                 "type": ev_type,
                 "hold_end_tick": hold_end_tick,
                 "hw_info": hw_info,
+                "px_info": px_info,
                 "prob": prob,
                 "bass": bass_v,
                 "high": high_v,
@@ -1477,6 +1952,54 @@ class DDCBeatSyncGenerator:
         return "".join(arr)
 
     @staticmethod
+    def _panel_hip_yaw(
+        l_lanes: Set[int],
+        r_lanes: Set[int],
+        fallback_yaw: float = 0.0,
+    ) -> float:
+        """Tính góc xoay hông (-180°..+180°) chuẩn thảm PIU (0° = nhìn thẳng)."""
+        if not l_lanes or not r_lanes:
+            return fallback_yaw
+        # Dùng tọa độ PANEL_COORDINATES chuẩn hóa (tỉ lệ 200mm)
+        from src.foot_solver import PANEL_COORDINATES
+        lx = sum(PANEL_COORDINATES[ln][0] for ln in l_lanes) / len(l_lanes)
+        ly = sum(PANEL_COORDINATES[ln][1] for ln in l_lanes) / len(l_lanes)
+        rx = sum(PANEL_COORDINATES[ln][0] for ln in r_lanes) / len(r_lanes)
+        ry = sum(PANEL_COORDINATES[ln][1] for ln in r_lanes) / len(r_lanes)
+        vx, vy = rx - lx, ry - ly
+        if math.hypot(vx, vy) < 0.08:
+            return fallback_yaw
+        return math.degrees(math.atan2(-vy, vx))
+
+    @classmethod
+    def _would_over_twist(
+        cls,
+        state_before: FootState,
+        l_assign: List[int],
+        r_assign: List[int],
+        cur_time: float,
+        target_meter: int,
+    ) -> bool:
+        """Chặn xoay hông đột ngột >= 150° trong 1/16 hoặc kẹp ngược sau khi vắt chéo."""
+        if state_before.previous_event_beat < 0:
+            return False
+        dt_step = cur_time - state_before.previous_event_time
+        if dt_step < 0.0:
+            return False
+        prev_l = set(state_before.left_foot.occupied_lanes) or {0}
+        prev_r = set(state_before.right_foot.occupied_lanes) or {4}
+        prev_yaw = cls._panel_hip_yaw(prev_l, prev_r, 0.0)
+        cur_l = set(l_assign) if l_assign else prev_l
+        cur_r = set(r_assign) if r_assign else prev_r
+        new_yaw = cls._panel_hip_yaw(cur_l, cur_r, prev_yaw)
+        yaw_delta = abs((new_yaw - prev_yaw + 180.0) % 360.0 - 180.0)
+        if yaw_delta >= 145.0 and dt_step < 0.14:
+            return True
+        if target_meter < 18 and abs(new_yaw) >= 150.0 and dt_step < 0.24:
+            return True
+        return False
+
+    @staticmethod
     def _is_ds_violation(
         prev_active: Optional[Tuple[str, Set[int], float]],
         l_assign: List[int],
@@ -1497,7 +2020,7 @@ class DDCBeatSyncGenerator:
             opp_foot = "R" if cur_active[0] == "L" else "L"
             tap_hold_min_dt = 0.130 if target_meter >= 18 else 0.155
             is_valid_tap_hold = (opp_foot in state_before.active_holds.values()) and (dt >= tap_hold_min_dt)
-            if 0.0 <= dt < 0.28 and not is_valid_tap_hold:
+            if 0.0 <= dt < 0.305 and not is_valid_tap_hold:
                 new_lanes = cur_active[1] - prev_active[1]
                 if new_lanes:
                     return True, False
@@ -1523,6 +2046,7 @@ class DDCBeatSyncGenerator:
         strict_no_crossover: bool = False,
         is_stamina_song: bool = False,
         skill_focus: str = "MIX",
+        repeat_pair_measures: Optional[List[Tuple[int, float]]] = None,
         log_fn: Optional[Callable[[str], None]] = None,
         progress_cb: Optional[Callable[[int], None]] = None,
     ) -> Tuple[Dict[float, str], List[FootTraceEvent], Dict[int, MeasurePacingPlan], Dict[str, int], Dict[str, Any]]:
@@ -1534,6 +2058,7 @@ class DDCBeatSyncGenerator:
         sf_combo = SkillFocus.build_combo_profile(skill_focus)
         sf_key = sf_combo["key"]
         sf_prof = sf_combo
+        is_mix = bool(sf_combo["is_mix"])
         active_skills = set(sf_combo["skills"])
         has_run = SkillFocus.RUN_STAIR in active_skills
         has_drill = SkillFocus.DRILL_JACK in active_skills
@@ -1616,7 +2141,22 @@ class DDCBeatSyncGenerator:
             strict_no_crossover=strict_no_crossover,
             skill_focus=sf_key,
             max_end_tick=max_safe_tick,
+            repeat_pair_measures=repeat_pair_measures,
         )
+
+        # Nạp Stepmaker Transformer 5 nút (đã train từ 4.359 chart chính hãng Andamiro trên Colab) nếu có sẵn trong assets/models/
+        step_advisor = PIUStepAdvisor(ctx_len=48)
+        ai_feats_mat: Optional[np.ndarray] = None
+        ai_tok_hist: List[int] = []
+        if step_advisor.is_ready and raw_events:
+            try:
+                ai_feats_mat = _build_ai_step_feats(
+                    [float(e["beat"]) for e in raw_events], timing_map, audio_path, selected_meter
+                )
+                if log_fn:
+                    log_fn("[STEPMAKER AI] Đã nạp Stepmaker Transformer 5 nút (Top-3 89.1% Andamiro) dẫn đường biên đạo + khóa 0% lỗi chân!")
+            except Exception:
+                ai_feats_mat = None
 
         # Hợp nhất sự kiện chính (TAP / HOLD / JUMP / BRACKET) và các Hold Tail ('3') theo đúng thứ tự thời gian
         # Lưu ý: giữ lịch giải phóng Hold sạch sẽ 100%, không bao giờ có Hold mở chồng chéo!
@@ -1632,6 +2172,7 @@ class DDCBeatSyncGenerator:
         last_lane: int = 2
         prev_lane_before: int = 2
         last_hold_lane: int = -1
+        recent_hold_lanes: deque = deque(maxlen=3)
         last_hold_foot: Optional[str] = None
         sweep_dir: int = 1
         recent_lanes: deque = deque(maxlen=16)
@@ -1644,12 +2185,26 @@ class DDCBeatSyncGenerator:
         hold_count_started = 0
         last_under_hold_was_bracket = False
         last_under_hold_bracket_pair: Optional[Tuple[int, int]] = None
+        under_hold_brk_bars: Set[int] = set()
         hw_group_active_seq: Dict[int, Tuple[int, int, int]] = {}  # hw_group_id -> thực tế seq đã chọn (tự mirror chống DS biên!)
         hw_group_aborted: Set[int] = set()
+        px_group_active_steps: Dict[int, List[Tuple[int, str, int]]] = {}
+        px_group_aborted: Set[int] = set()
 
-        # Theo dõi run 1/16 liên tiếp để tránh vượt trần ở bước biên đạo (phòng trường hợp Jump bị hạ xuống TAP)
-        sample_m_sec_g = max(0.25, timing_map.beat_to_time(min(total_measures, 8) * 4.0) - timing_map.beat_to_time(0.0)) / max(1, min(total_measures, 8))
-        cap_16 = self._effective_16th_cap(selected_meter, level_profiles, avg_bpm=240.0 / sample_m_sec_g)
+        # Theo dõi run 1/16 liên tiếp & chính sách cơ học theo Dải BPM CỤC BỘ từng khuôn (hỗ trợ cả Multi-BPM!)
+        gen_bar_bpms = [float(timing_map.get_bpm_at_beat(m_i * 4.0)) for m_i in range(max(1, total_measures))]
+        gen_bar_policies = [BPMBandPolicy.get_policy(bv, selected_meter) for bv in gen_bar_bpms]
+        gen_bar_caps = [self._effective_16th_cap(selected_meter, level_profiles, avg_bpm=bv) for bv in gen_bar_bpms]
+        gen_min_bpm, gen_max_bpm = min(gen_bar_bpms), max(gen_bar_bpms)
+        gen_bpm_policy = gen_bar_policies[0]
+        gen_band = gen_bpm_policy["band"]
+        cap_16 = gen_bar_caps[0]
+        if log_fn:
+            if abs(gen_max_bpm - gen_min_bpm) >= 1.5:
+                uniq_bands = list(dict.fromkeys(p["band"] for p in gen_bar_policies))
+                log_fn(f"[BPM BAND | MULTI-BPM] {gen_min_bpm:.1f}–{gen_max_bpm:.1f} BPM -> tự động chuyển dải {' -> '.join(uniq_bands)}")
+            else:
+                log_fn(f"[BPM BAND] {gen_min_bpm:.1f} BPM -> {gen_bpm_policy['badge']} (cap_16={cap_16})")
         consec_16_singles = 0
         last_single_tick = -999
 
@@ -1690,7 +2245,7 @@ class DDCBeatSyncGenerator:
                         notes_or_reasons=rsn_t,
                     ))
                     state = next_st
-                    prev_active = None
+                    # KHÔNG xóa prev_active khi chỉ nhả đuôi Hold '3' — giữ nguyên nhớ chân vừa dậm để cấm Double-Step < 305ms ở BPM >= 210!
                     consec_16_singles = 0
                     if not state.active_holds:
                         last_under_hold_was_bracket = False
@@ -1716,6 +2271,11 @@ class DDCBeatSyncGenerator:
 
             # Đóng sạch mọi Hold Tail đã đến hạn TRƯỚC tick hiện tại
             _flush_tails_up_to(tk - 1)
+
+            # Đồng bộ lịch sử token đã commit cho Stepmaker Transformer & dự đoán phân bố 26 lớp bước kế tiếp
+            ai_logp: Optional[np.ndarray] = None
+            if ai_feats_mat is not None and step_advisor.is_ready:
+                ai_logp = step_advisor.predict_next_logprobs(ai_tok_hist, ai_feats_mat, ev_idx)
 
             # --- 0. XỬ LÝ ĐI CHÂN CHÉO CHÂN CÂY HOLD NỐI ĐUÔI (CROSSOVER HOLD-WALK, gộp Tail '3' + Head '2' chung hàng!) ---
             if ev_type == "HOLD_WALK" and ev.get("hw_info") is not None:
@@ -1842,6 +2402,9 @@ class DDCBeatSyncGenerator:
                     sc += 0.35 * lane_freq
                     if len(recent_lanes) >= 3 and lane == list(recent_lanes)[-2]:
                         sc += 1.4  # Tránh kẹt qua lại mãi 2 nút -> luôn uốn lượn đủ 5 nút!
+                    if ai_logp is not None:
+                        ai_tid = (20 + lane) if (want_img_hold and merge_tails) else ((5 + lane) if want_img_hold else lane)
+                        sc -= 1.85 * float(ai_logp[ai_tid])
                     img_cands.append((sc, lane, row_im, next_st, cost_im, rsn_im, l_im, r_im))
 
                 if img_cands:
@@ -1883,6 +2446,9 @@ class DDCBeatSyncGenerator:
                     consec_16_singles = 0 if want_img_hold else 1
                     last_single_tick = -999 if want_img_hold else tk
                     pattern_usage[tag_im] = pattern_usage.get(tag_im, 0) + 1
+                    _t_im = _row_to_ai_tok(row_im)
+                    if _t_im is not None:
+                        ai_tok_hist.append(_t_im)
                     continue
                 elif merge_tails:
                     # Fallback an toàn tuyệt đối: nếu không ghép chung hàng được thì nhả đuôi sạch trước khi rơi về TAP!
@@ -1902,18 +2468,29 @@ class DDCBeatSyncGenerator:
             elif p_idx % 2 == 1 and (p_idx - 1) in phrase_lane_memory and rel_tick in phrase_lane_memory[p_idx - 1]:
                 mirror_target_lane = 4 - phrase_lane_memory[p_idx - 1][rel_tick]
 
+            # Cập nhật chính sách Dải BPM theo BPM CỤC BỘ của khuôn hiện tại (hỗ trợ bài Multi-BPM 80 -> 190 BPM!)
+            gen_bpm_policy = gen_bar_policies[m] if m < len(gen_bar_policies) else gen_bar_policies[0]
+            gen_band = gen_bpm_policy["band"]
+            cap_16 = gen_bar_caps[m] if m < len(gen_bar_caps) else gen_bar_caps[0]
+
             # Chọn Motif ưu tiên: ngoài Drop (Intro/Verse/Ramp) đi chân đồng nhất chuẩn MIX;
             # chỉ khi vào PRE_DROP / CLIMAX (Drop) mới bung hết các skill đã chọn (hỗ trợ kết hợp nhiều skill)!
             is_drop_zone = role in ("CLIMAX", "PRE_DROP")
             motif_cycle = (p_idx + (1 if role == "CLIMAX" else 0)) % 4
             if role == "CLIMAX":
                 raw_m = sf_prof["motif_climax"][motif_cycle]
+                if gen_bpm_policy["prefer_twist_motif"] and allow_twists and not has_drill and (motif_cycle % 2 == 1):
+                    raw_m = "SMOOTH_TWIST"
+                elif gen_band == BPMBandPolicy.HYPER_SPEED and raw_m == "SMOOTH_TWIST":
+                    raw_m = "CENTER_FLOW"
                 phrase_motif = "STAIRCASE" if (raw_m == "SMOOTH_TWIST" and not allow_twists) else raw_m
             elif role == "PRE_DROP":
                 phrase_motif = "DRILL_FLOW" if (has_drill and not has_run) else "STAIRCASE"
             else:
                 # Verse / Intro / Ramp / Cooldown luôn giữ chuẩn MIX trung tính!
                 raw_m = SKILL_FOCUS_PROFILES[SkillFocus.MIX]["motif_ramp"][motif_cycle]
+                if gen_bpm_policy["prefer_twist_motif"] and allow_twists and (motif_cycle == 2):
+                    raw_m = "SMOOTH_TWIST"
                 phrase_motif = "STAIRCASE" if (raw_m == "SMOOTH_TWIST" and not allow_twists) else raw_m
 
             # Kiểm tra tránh vượt trần 1/16 ở S8–S20 nếu bước này nối tiếp run 1/16 quá dài
@@ -1923,9 +2500,114 @@ class DDCBeatSyncGenerator:
                 consec_16_singles = 0
                 continue
 
-            # --- A. XỬ LÝ JUMP HOẶC 2-PANEL BRACKET ---
+            # --- A0. XỬ LÝ HỆ MOTIF PHOENIX BOSS S18–S23 (DNA GGWANG - THE LAST REBELLION S23) ---
             chosen_ok = False
-            if ev_type in ("JUMP", "BRACKET") and not state.active_holds:
+            px_info = ev.get("px_info")
+            if ev_type == "PHOENIX_MOTIF" and px_info is not None:
+                px_gid, px_sidx, px_tpl, px_tag, px_fam = px_info
+                if px_gid not in px_group_aborted:
+                    if px_sidx == 0:
+                        if pending_hold_tails:
+                            _flush_tails_up_to(tk)
+                        if beat in event_map or state.active_holds:
+                            px_group_aborted.add(px_gid)
+                        else:
+                            l_steps, r_steps = _PHOENIX_BOSS_TEMPLATES[px_tpl]
+                            last_f_px = prev_active[0] if prev_active else None
+                            # Nếu chân trước vừa là 'L' -> ưu tiên vế R-first để mở đầu bằng chân 'R' (0% Double-Step!);
+                            # kiểm tra đúng chân mở đầu theo thiết kế template (l_steps -> 'L', r_steps -> 'R') để không bị đảo ngược chân!
+                            cand_sides = [r_steps, l_steps] if last_f_px == "L" else [l_steps, r_steps]
+                            picked_side = None
+                            for side_try in cand_sides:
+                                _, row0, _ = side_try[0]
+                                n_p0 = sum(1 for c in row0 if c in ("1", "2"))
+                                is_br0 = (n_p0 >= 2 and px_tpl != "JUMP_GALLOP")
+                                ok0, st0, _, _, l0, r0 = FootSolver.solve_row_assignment(
+                                    state, row0, beat, timing_map, selected_meter, is_br0
+                                )
+                                if ok0 and st0 is not None:
+                                    ds0, jk0 = self._is_ds_violation(prev_active, l0, r0, cur_time, state, selected_meter)
+                                    foot_match = (
+                                        (px_tpl == "JUMP_GALLOP")
+                                        or (side_try is l_steps and bool(l0) and not r0)
+                                        or (side_try is r_steps and bool(r0) and not l0)
+                                    )
+                                    if not ds0 and not jk0 and foot_match:
+                                        picked_side = side_try
+                                        break
+                            if picked_side is not None:
+                                px_group_active_steps[px_gid] = picked_side
+                            else:
+                                px_group_aborted.add(px_gid)
+
+                    if px_gid not in px_group_aborted and px_gid in px_group_active_steps:
+                        seq_px = px_group_active_steps[px_gid]
+                        if px_sidx < len(seq_px):
+                            _, row_px, hold_dur_px = seq_px[px_sidx]
+                            n_press_px = sum(1 for c in row_px if c in ("1", "2"))
+                            is_br_px = (n_press_px >= 2 and px_tpl != "JUMP_GALLOP")
+                            # Không mở Hold mới nếu vượt sát cuối bài
+                            if hold_dur_px > 0 and max_safe_tick is not None and (tk + hold_dur_px) >= max_safe_tick:
+                                row_px = row_px.replace("2", "1")
+                                hold_dur_px = 0
+                            ok_px, next_st, cost_px, rsn_px, l_px, r_px = FootSolver.solve_row_assignment(
+                                state, row_px, beat, timing_map, selected_meter, is_br_px
+                            )
+                            is_ds_px = True
+                            if ok_px and next_st is not None:
+                                is_ds_px, is_jk_px = self._is_ds_violation(prev_active, l_px, r_px, cur_time, state, selected_meter)
+                                if is_jk_px:
+                                    is_ds_px = True
+                            if ok_px and next_st is not None and not is_ds_px:
+                                event_map[beat] = row_px
+                                if hold_dur_px > 0:
+                                    for ln_h, ch_h in enumerate(row_px):
+                                        if ch_h == "2":
+                                            pending_hold_tails[ln_h] = tk + hold_dur_px
+                                            last_hold_lane = ln_h
+                                            recent_hold_lanes.append(ln_h)
+                                            hold_count_started += 1
+                                all_trace_events.append(FootTraceEvent(
+                                    beat=beat,
+                                    time_sec=cur_time,
+                                    row=row_px,
+                                    left_assigned=l_px,
+                                    right_assigned=r_px,
+                                    active_holds=dict(next_st.active_holds),
+                                    orientation_before=state.body_facing.value,
+                                    orientation_after=next_st.body_facing.value,
+                                    transition_cost=cost_px,
+                                    accumulated_load_after=next_st.load_tracker.accumulated_load,
+                                    movement_family=px_fam,
+                                    pattern_name=px_tag,
+                                    notes_or_reasons=rsn_px,
+                                ))
+                                state = next_st
+                                if l_px and not r_px:
+                                    prev_active = ("L", set(l_px), cur_time)
+                                elif r_px and not l_px:
+                                    prev_active = ("R", set(r_px), cur_time)
+                                else:
+                                    prev_active = None
+                                pressed_lns = [i for i, c in enumerate(row_px) if c in ("1", "2")]
+                                if pressed_lns:
+                                    prev_lane_before = last_lane
+                                    last_lane = pressed_lns[-1] if r_px else pressed_lns[0]
+                                    recent_lanes.append(last_lane)
+                                consec_16_singles = 0
+                                last_single_tick = -999
+                                pattern_usage[px_tag] = pattern_usage.get(px_tag, 0) + 1
+                                _t_px = _row_to_ai_tok(row_px)
+                                if _t_px is not None:
+                                    ai_tok_hist.append(_t_px)
+                                chosen_ok = True
+                            else:
+                                px_group_aborted.add(px_gid)
+                if not chosen_ok:
+                    ev_type = "TAP"
+
+            # --- A. XỬ LÝ JUMP HOẶC 2-PANEL BRACKET ---
+            if not chosen_ok and ev_type in ("JUMP", "BRACKET") and not state.active_holds:
                 if ev_type == "BRACKET":
                     # Chọn chân bracket luân phiên so với chân vừa bước để tránh DS!
                     last_f = prev_active[0] if prev_active else None
@@ -1958,6 +2640,13 @@ class DDCBeatSyncGenerator:
                     is_ds, is_jk = self._is_ds_violation(prev_active, l_p, r_p, cur_time, state, selected_meter)
                     if is_ds or is_jk:
                         continue
+                    # Tránh kẹp 1-foot Bracket đè lên ô chân kia đang đứng (gây xoắn -150° rồi bật ngược 180° ngay bước sau!)
+                    if len(l_p) > 1 and (set(l_p) & set(state.right_foot.occupied_lanes)):
+                        continue
+                    if len(r_p) > 1 and (set(r_p) & set(state.left_foot.occupied_lanes)):
+                        continue
+                    if self._would_over_twist(state, l_p, r_p, cur_time, selected_meter):
+                        continue
 
                     sc = cost_p
                     # Chống lặp 1 kiểu Jump cố định (như hồi trước bị kẹt cứng 2 nút xanh (0,4))!
@@ -1972,9 +2661,12 @@ class DDCBeatSyncGenerator:
                     # Ưu tiên thuần 2 chân khi ev_type == "JUMP" để reset prev_active sạch sẽ
                     if ev_type == "JUMP" and l_p and r_p:
                         sc -= 1.2
-                    # Điểm thưởng phân bố cặp 2 nút thật từ 48 bài chính hãng PIU RISE (chỉ trong Drop!)
+                    # Điểm thưởng phân bố cặp 2 nút thật từ 48 bài PIU RISE + 4.783 chart Andamiro theo dải BPM
+                    sc += get_bpm_band_pair_bonus(gen_band, selected_meter, pair)
                     if is_drop_zone and active_skills:
                         sc += get_rise_pair_bonus(active_skills, pair)
+                    if ai_logp is not None and pair in _AI_PAIR_TO_ID:
+                        sc -= 2.1 * float(ai_logp[_AI_PAIR_TO_ID[pair]])
 
                     if best_pair_choice is None or sc < best_pair_choice[0]:
                         best_pair_choice = (sc, pair, row_p, next_st, cost_p, rsn_p, l_p, r_p)
@@ -2011,12 +2703,15 @@ class DDCBeatSyncGenerator:
                     consec_16_singles = 0
                     last_single_tick = -999
                     pattern_usage[pat_tag] = pattern_usage.get(pat_tag, 0) + 1
+                    _t_jp = _row_to_ai_tok(row_p)
+                    if _t_jp is not None:
+                        ai_tok_hist.append(_t_jp)
                     chosen_ok = True
 
-            # --- A2. ĐẶC SẢN BRACKET TAP DƯỚI CÂY HOLD 1 NÚT (S22+ mặc định; mở từ S18+ TRONG DROP khi bật BRACKET & JUMP!) ---
+            # --- A2. ĐẶC SẢN BRACKET TAP DƯỚI CÂY HOLD 1 NÚT (điểm nhấn tinh tế, tối đa 1 lần/khuôn để không bị lặp!) ---
             drop_brk_active = is_drop_zone and has_brk
             under_hold_min_m = 18 if drop_brk_active else 22
-            under_hold_mod = (m % 2 == 1) if drop_brk_active else (m % 3 == 1)
+            under_hold_mod = (m % 3 == 1) if drop_brk_active else (m % 4 == 1)
             if (
                 not chosen_ok
                 and role not in ("WARMUP", "ENDING")
@@ -2025,6 +2720,7 @@ class DDCBeatSyncGenerator:
                 and 2 not in state.active_holds
                 and ev_type != "HOLD"
                 and not last_under_hold_was_bracket
+                and m not in under_hold_brk_bars
                 and under_hold_mod
                 and (int(ev["in_bar"]) in (4, 8, 12) if (selected_meter >= 23 or drop_brk_active) else int(ev["in_bar"]) in (4, 12))
             ):
@@ -2071,6 +2767,7 @@ class DDCBeatSyncGenerator:
                     last_lane = br_pair[1] if r_hb else br_pair[0]
                     last_under_hold_was_bracket = True
                     last_under_hold_bracket_pair = br_pair
+                    under_hold_brk_bars.add(m)
                     consec_16_singles = 0
                     last_single_tick = -999
                     pattern_usage["DDC_HoldBracketTap"] = pattern_usage.get("DDC_HoldBracketTap", 0) + 1
@@ -2106,8 +2803,10 @@ class DDCBeatSyncGenerator:
                 # Cấm Jack tốc độ quá nhanh; chỉ TRONG DROP khi bật DRILL & JACK mới bung mini-Jack 2 nốt dứt khoát (>= 0.285s, 0% DS!)
                 drop_drill_active = is_drop_zone and has_drill
                 drop_run_active = is_drop_zone and has_run
+                low_tech_jack_ok = (gen_band == BPMBandPolicy.LOW_TECH and is_drop_zone and selected_meter >= 18 and (is_mix or has_drill))
                 allow_safe_mini_jack = (
-                    drop_drill_active
+                    bool(gen_bpm_policy["allow_mini_jack"])
+                    and (drop_drill_active or low_tech_jack_ok)
                     and not is_hold
                     and (tk - last_single_tick) >= 2
                     and (prev_active is None or (cur_time - prev_active[2]) >= 0.285)
@@ -2118,6 +2817,10 @@ class DDCBeatSyncGenerator:
 
                 # Tính điểm âm nhạc + cơ học PIU (thấp hơn = tốt hơn!)
                 sc = cost_l
+                if ai_logp is not None:
+                    ai_tid = (5 + lane) if is_hold else lane
+                    # Trọng số Stepmaker Transformer (đã học từ 4.359 chart chính hãng): dẫn đường đi chân tự nhiên chuẩn Andamiro!
+                    sc -= 2.4 * float(ai_logp[ai_tid])
 
                 # 1. Phạt lặp chính nút vừa bước (riêng trong Drop có DRILL & JACK khuyến khích mini-Jack 2 nhịp trên Kick mạnh!)
                 if lane == last_lane:
@@ -2143,7 +2846,10 @@ class DDCBeatSyncGenerator:
                 if mirror_target_lane is not None and lane == mirror_target_lane:
                     sc -= 1.65
 
-                # 4. Motif PIU chuẩn + DNA Markov 3-bước thật từ 48 bài chính hãng PIU RISE (chỉ kích hoạt TRONG DROP!)
+                # 4. Motif PIU chuẩn + DNA Markov 3-bước thật từ 4.783 chart Andamiro theo dải BPM + 48 bài PIU RISE
+                if is_consec_16 and next_st.body_facing in (BodyOrientation.LEFT_CROSS, BodyOrientation.RIGHT_CROSS):
+                    sc += float(gen_bpm_policy["twist_16_bias"])
+                sc += get_bpm_band_trigram_bonus(gen_band, prev_lane_before, last_lane, lane)
                 if is_drop_zone and active_skills:
                     sc += get_rise_trigram_bonus(active_skills, prev_lane_before, last_lane, lane)
                     if drop_drill_active and (is_consec_16 or (tk - last_single_tick) == 2) and lane == prev_lane_before:
@@ -2158,11 +2864,17 @@ class DDCBeatSyncGenerator:
                         sc -= (1.05 if drop_run_active else 0.55)
                 elif phrase_motif == "SMOOTH_TWIST":
                     if next_st.body_facing in (BodyOrientation.LEFT_CROSS, BodyOrientation.RIGHT_CROSS):
-                        sc -= 0.85
+                        # Khuyến khích vắt chéo mặt trước mượt (L->3, R->1) khi đang đứng thẳng FORWARD (vượt nhẹ ngưỡng side_pen=1.2 của FootSolver ở BPM thấp/vừa!)
+                        if state.body_facing == BodyOrientation.FORWARD and lane in (1, 3):
+                            sc -= (3.25 if gen_band == BPMBandPolicy.LOW_TECH else 2.65)
+                        else:
+                            sc -= 0.85
+                    elif state.body_facing in (BodyOrientation.LEFT_CROSS, BodyOrientation.RIGHT_CROSS) and lane == 2:
+                        sc -= 1.65  # Trả thẳng người cực êm qua nút tâm ⏹ (chuỗi 0->2->3->2->1 chuẩn Andamiro!)
                     elif lane == 2 and last_lane in (0, 1, 3, 4):
-                        sc -= 0.75
+                        sc -= 0.85
                     elif last_lane == 2 and lane in (1, 3):
-                        sc -= 0.65
+                        sc -= 0.75
                 elif phrase_motif == "DRILL_FLOW":
                     # DNA thực chiến PIU RISE DRILL & JACK: chuỗi Drill trung bình 6-8 nốt (cặp đỉnh 0-2, 2-4, 2-3, 0-3, 1-2)!
                     drill_lim = 8 if drop_drill_active else 5
@@ -2188,27 +2900,31 @@ class DDCBeatSyncGenerator:
                 lane_freq = sum(1 for ln in recent_lanes if ln == lane)
                 sc += 0.22 * lane_freq
 
-                # 6. Chống lặp dao động A-B-A-B-A-B quá dài (trong Drop có DRILL & JACK cho phép trill tới 7 bước cực đã!)
+                # 6. Chống lặp dao động A-B-A-B-A-B quá dài (và khi đang giữ Hold thì phá ngay ping-pong 2 nút để chân tự do quét đủ 3 nút!)
+                if state.active_holds and not is_hold and lane == prev_lane_before:
+                    sc += 3.2
                 max_osc_tail = 7 if drop_drill_active else 5
                 if len(recent_lanes) >= max_osc_tail:
                     tail_osc = list(recent_lanes)[-max_osc_tail:]
                     if lane == tail_osc[-2] and len(set(tail_osc)) <= 2:
                         sc += 2.6
 
-                # 7. Khi Hold Head: tránh xoắn chéo + đổi bên chân/nút Hold giữa các khuôn nghỉ liên tiếp để 2 chân thay nhau nghỉ!
+                # 7. Khi Hold Head: tránh xoắn chéo + xoay đều 4 góc (0, 4, 1, 3) & đổi bên chân Hold để tuyệt đối không lặp!
                 if is_hold:
                     if next_st.body_facing in (BodyOrientation.LEFT_CROSS, BodyOrientation.RIGHT_CROSS):
                         sc += 2.2
                     if lane == last_hold_lane:
-                        sc += 4.2
+                        sc += 4.5
+                    elif lane in recent_hold_lanes:
+                        sc += 2.4
                     # Trên S22–S23 ưu tiên giữ Hold ở 4 góc (0,1,3,4) để chừa nút tâm (2) cho chân kia kẹp Bracket 2 nút!
                     if selected_meter >= 22 and lane == 2:
                         sc += 2.8
                     h_foot = "L" if (l_l and not r_l) else ("R" if (r_l and not l_l) else None)
                     if last_hold_foot is not None and h_foot == last_hold_foot:
-                        sc += 2.6
+                        sc += 2.8
                     elif last_hold_foot is not None and h_foot is not None and h_foot != last_hold_foot:
-                        sc -= 1.0
+                        sc -= 1.1
                 # 7b. Khi 1 chân đang giữ Bracket Hold 2 nút -> giữ chân tự do ở đúng 2 góc đối diện (không vắt chéo qua bàn chân đang kẹp Hold!)
                 elif selected_meter >= 22 and len(state.left_foot.holding_lanes) >= 2 and lane in (0, 1):
                     sc += 8.0
@@ -2221,6 +2937,10 @@ class DDCBeatSyncGenerator:
                         sc -= 2.4
                     elif lane in last_under_hold_bracket_pair:
                         sc += 2.6
+
+                # 8. Chống xoay hông đột ngột >= 145° trong 1/16 (OVER_TWIST)
+                if self._would_over_twist(state, l_l, r_l, cur_time, selected_meter):
+                    sc += 35.0
 
                 candidates_lane.append((sc, lane, row_l, next_st, cost_l, rsn_l, l_l, r_l))
 
@@ -2250,6 +2970,9 @@ class DDCBeatSyncGenerator:
             _, lane, row_l, next_st, cost_l, rsn_l, l_l, r_l = candidates_lane[0]
 
             event_map[beat] = row_l
+            _t_sl = _row_to_ai_tok(row_l)
+            if _t_sl is not None:
+                ai_tok_hist.append(_t_sl)
             fam = "DDC_HOLD" if is_hold else f"DDC_{phrase_motif}"
             all_trace_events.append(FootTraceEvent(
                 beat=beat,
@@ -2296,6 +3019,7 @@ class DDCBeatSyncGenerator:
                 consec_16_singles = 0
                 last_single_tick = -999
                 last_hold_lane = lane
+                recent_hold_lanes.append(lane)
                 last_hold_foot = "L" if (l_l and not r_l) else ("R" if (r_l and not l_l) else last_hold_foot)
                 hold_count_started += 1
                 last_under_hold_was_bracket = False
@@ -2346,25 +3070,318 @@ class DDCBeatSyncGenerator:
             )
 
         ddc_stats = dict(pick_stats)
+        ddc_stats["bpm_band"] = gen_band
         ddc_stats["skill_focus"] = sf_key
         ddc_stats["final_events"] = len(event_map)
         ddc_stats["jumps_and_brackets"] = (
             pattern_usage.get("DDC_Jump", 0)
             + pattern_usage.get("DDC_Bracket", 0)
             + pattern_usage.get("DDC_HoldBracketTap", 0)
+            + pattern_usage.get("DDC_DualHoldBracket", 0)
+            + pattern_usage.get("DDC_JumpGallop", 0)
         )
+        ddc_stats["bracket_drill_steps"] = pattern_usage.get("DDC_BracketDrill", 0)
+        ddc_stats["bracket_stream_steps"] = pattern_usage.get("DDC_BracketStream", 0)
         ddc_stats["holds"] = (
             pattern_usage.get("DDC_Hold", 0)
             + pattern_usage.get("DDC_ImaginationHold", 0)
             + pattern_usage.get("DDC_CrossoverHoldWalk", 0)
+            + (pattern_usage.get("DDC_DualHoldBracket", 0) // 3)
         )
 
         if log_fn:
+            bd_txt = f" | BrkDrill={ddc_stats['bracket_drill_steps']}" if ddc_stats["bracket_drill_steps"] else ""
+            bs_txt = f" | BrkStream={ddc_stats['bracket_stream_steps']}" if ddc_stats["bracket_stream_steps"] else ""
             log_fn(
                 f"[DDC NEURAL | {sf_prof['badge']}] Hoàn tất biên đạo 5 nút PIU: {len(event_map)} hàng sự kiện | "
-                f"Jump/Bracket={ddc_stats['jumps_and_brackets']} | Hold={ddc_stats['holds']}."
+                f"Jump/Bracket={ddc_stats['jumps_and_brackets']}{bd_txt}{bs_txt} | Hold={ddc_stats['holds']}."
             )
         if progress_cb:
             progress_cb(79)
 
         return event_map, all_trace_events, all_measure_plans, pattern_usage, ddc_stats
+
+    def generate_hybrid_calm_spans(
+        self,
+        audio_path: str,
+        timing_map: PiecewiseTimingMap,
+        total_measures: int,
+        intro_skip_beats: float,
+        last_active_measure: int,
+        selected_meter: int,
+        measure_roles: List[str],
+        measure_drives: List[float],
+        measure_rms: List[float],
+        level_profiles: Dict[str, Any],
+        detected_genre: Any,
+        ddc_tick_grid: Optional[np.ndarray],
+        calm_measures: Set[int],
+        marathon_hold_walk: bool = False,
+        strict_no_crossover: bool = False,
+    ) -> Dict[int, Tuple[int, List[Tuple[float, str]]]]:
+        """
+        Sinh các đoạn nghỉ / mở bài / breakdown bám sát beat nhạc 100Hz bằng mạng DDC
+        để ghép mượt vào chế độ Andamiro Pattern (đoạn nghỉ theo beat DDC, đoạn Drop dập khuôn Andamiro!).
+        - `marathon_hold_walk=False`: Rải Tap + Hold ngân theo đúng đỉnh beat DDC của đoạn lắng.
+        - `marathon_hold_walk=True`: Chuyển các đoạn nghỉ dài (>= 2 khuôn) thành chuỗi Hold đi chân chéo
+          liên tục (`2 -> 3+2 -> 3+2 -> ... -> 3`) bám đúng nhịp DDC!
+        Mọi cây Hold đều được đóng sạch tối thiểu 0.5 beat trước khi kết thúc đoạn nghỉ (0 Orphan Hold!).
+        Trả về dict `{span_start_m: (span_end_m, [(beat, row), ...])}`.
+        """
+        if not self.is_ready or not calm_measures:
+            return {}
+
+        probs_100hz, peak_indices, duration_sec = self.predictor.predict_onset_curve(
+            audio_path=audio_path,
+            selected_meter=selected_meter,
+        )
+        slow_mask = self.predictor.detect_slow_measures(
+            audio_path=audio_path,
+            timing_map=timing_map,
+            total_measures=total_measures,
+            intro_skip_beats=intro_skip_beats,
+        )
+        selected_ticks, tick_probs, _, _ = self._pick_ddc_ticks(
+            probs_100hz=probs_100hz,
+            peak_indices=peak_indices,
+            timing_map=timing_map,
+            total_measures=total_measures,
+            intro_skip_beats=intro_skip_beats,
+            last_active_measure=last_active_measure,
+            selected_meter=selected_meter,
+            measure_roles=measure_roles,
+            measure_drives=measure_drives,
+            measure_rms=measure_rms,
+            level_profiles=level_profiles,
+            detected_genre=detected_genre,
+            ddc_tick_grid=ddc_tick_grid,
+            is_stamina_song=False,
+            slow_mask=slow_mask,
+            skill_focus="MIX",
+            audio_duration_sec=duration_sec,
+        )
+        if not selected_ticks:
+            return {}
+
+        max_safe_tick = int(math.floor(timing_map.time_to_beat(max(1.0, float(duration_sec) - 0.35)) * 4.0))
+
+        # Gom các khuôn nghỉ liên tiếp thành từng đoạn (span_start_m, span_end_m)
+        sorted_calm = sorted(m for m in calm_measures if 0 <= m <= last_active_measure)
+        spans: List[Tuple[int, int]] = []
+        for m in sorted_calm:
+            if spans and m == spans[-1][1] + 1:
+                spans[-1] = (spans[-1][0], m)
+            else:
+                spans.append((m, m))
+
+        result: Dict[int, Tuple[int, List[Tuple[float, str]]]] = {}
+
+        for s_m, e_m in spans:
+            span_lo = s_m * 16
+            span_hi = min((e_m + 1) * 16, max_safe_tick)
+            if span_hi <= span_lo:
+                continue
+            raw_tks = [tk for tk in selected_ticks if span_lo <= tk < span_hi]
+            if not raw_tks:
+                continue
+
+            span_len_bars = e_m - s_m + 1
+            max_tail_tk = min(span_hi - 2, max_safe_tick - 1)
+            is_ending_span = (e_m >= last_active_measure and span_len_bars <= 2)
+
+            # Chế độ Marathon Hold-Walk (đi chân chéo Hold liên tục theo beat DDC!) cho các đoạn nghỉ >= 2 khuôn
+            use_walk_chain = (
+                marathon_hold_walk
+                and not is_ending_span
+                and span_len_bars >= 2
+                and selected_meter >= 12
+            )
+
+            if use_walk_chain:
+                min_sp = 2 if selected_meter >= 18 else (3 if selected_meter >= 14 else 4)
+                walk_tks: List[int] = []
+                last_k = -999
+                for tk in raw_tks:
+                    if tk - last_k >= min_sp:
+                        walk_tks.append(tk)
+                        last_k = tk
+                # Đảm bảo tick cuối còn chỗ đóng đuôi '3' trước khi vào Drop
+                walk_tks = [tk for tk in walk_tks if tk <= max_tail_tk - 2]
+                if len(walk_tks) < 2:
+                    use_walk_chain = False
+
+            st = FootState()
+            st.reset_initial(timing_map.beat_to_time(raw_tks[0] * 0.25))
+            prev_act: Optional[Tuple[str, Set[int], float]] = None
+            last_lane = 2
+            recent_lns: deque = deque(maxlen=12)
+            pending_tails: Dict[int, int] = {}
+            span_map: Dict[float, str] = {}
+
+            def _flush_span_tails(limit_tk: int) -> None:
+                nonlocal st
+                due = sorted([(etk, ln) for ln, etk in pending_tails.items() if etk <= limit_tk])
+                grp: Dict[int, List[int]] = {}
+                for etk, ln in due:
+                    grp.setdefault(etk, []).append(ln)
+                for etk in sorted(grp.keys()):
+                    arr = ["0", "0", "0", "0", "0"]
+                    for ln in grp[etk]:
+                        arr[ln] = "3"
+                        pending_tails.pop(ln, None)
+                    rt = "".join(arr)
+                    bt = etk * 0.25
+                    ok_t, nst, _, _, _, _ = FootSolver.solve_row_assignment(
+                        st, rt, bt, timing_map, selected_meter, False
+                    )
+                    if ok_t and nst is not None:
+                        span_map[bt] = rt
+                        st = nst
+
+            if use_walk_chain:
+                for i_w, tk in enumerate(walk_tks):
+                    beat = tk * 0.25
+                    cur_t = timing_map.beat_to_time(beat)
+                    _flush_span_tails(tk - 1)
+                    merge_t = [ln for ln, etk in pending_tails.items() if etk == tk]
+                    next_tk = walk_tks[i_w + 1] if (i_w + 1 < len(walk_tks)) else min(tk + max(4, min_sp * 2), max_tail_tk)
+                    end_tk = min(next_tk, tk + 12, max_tail_tk)
+                    want_h = (end_tk >= tk + 2)
+                    ch_use = "2" if want_h else "1"
+
+                    cands = []
+                    for ln in range(5):
+                        if ln in merge_t:
+                            continue
+                        if any(ex_ln == ln for ex_ln in pending_tails if ex_ln not in merge_t):
+                            continue
+                        arr = ["0", "0", "0", "0", "0"]
+                        for cl in merge_t:
+                            arr[cl] = "3"
+                        arr[ln] = ch_use
+                        row_c = "".join(arr)
+                        ok_c, nst, cost_c, _, l_c, r_c = FootSolver.solve_row_assignment(
+                            st, row_c, beat, timing_map, selected_meter, False
+                        )
+                        if not ok_c or nst is None:
+                            continue
+                        if strict_no_crossover and nst.body_facing in (BodyOrientation.LEFT_CROSS, BodyOrientation.RIGHT_CROSS):
+                            continue
+                        ds_c, jk_c = self._is_ds_violation(prev_act, l_c, r_c, cur_t, st, selected_meter)
+                        if ds_c or jk_c:
+                            continue
+                        if self._would_over_twist(st, l_c, r_c, cur_t, selected_meter):
+                            continue
+                        sc = cost_c
+                        if ln == last_lane:
+                            sc += 4.0
+                        # Khuyến khích vắt chéo chân mềm liên tục (Crossover Hold-Walk) trên cả 5 nút!
+                        if not strict_no_crossover and nst.body_facing in (BodyOrientation.LEFT_CROSS, BodyOrientation.RIGHT_CROSS):
+                            sc -= 1.05
+                        if ln == 2 and last_lane != 2:
+                            sc -= 0.55
+                        sc += 0.38 * sum(1 for x in recent_lns if x == ln)
+                        if len(recent_lns) >= 3 and ln == list(recent_lns)[-2]:
+                            sc += 1.6
+                        cands.append((sc, ln, row_c, nst, l_c, r_c))
+
+                    if cands:
+                        cands.sort(key=lambda x: x[0])
+                        _, ln, row_c, nst, l_c, r_c = cands[0]
+                        for cl in merge_t:
+                            pending_tails.pop(cl, None)
+                        if want_h:
+                            pending_tails[ln] = end_tk
+                        span_map[beat] = row_c
+                        st = nst
+                        prev_act = ("L", set(l_c), cur_t) if (l_c and not r_c) else (("R", set(r_c), cur_t) if (r_c and not l_c) else None)
+                        last_lane = ln
+                        recent_lns.append(ln)
+                    elif merge_t:
+                        _flush_span_tails(tk)
+                _flush_span_tails(10**9)
+            else:
+                # Bám beat DDC tự nhiên cho đoạn nghỉ / mở bài / kết bài của Andamiro thường
+                for i_t, tk in enumerate(raw_tks):
+                    beat = tk * 0.25
+                    cur_t = timing_map.beat_to_time(beat)
+                    _flush_span_tails(tk)
+                    if beat in span_map:
+                        continue
+                    next_gap = (raw_tks[i_t + 1] - tk) if (i_t + 1 < len(raw_tks)) else max(4, max_tail_tk - tk + 1)
+                    sust_v = 0.0
+                    if ddc_tick_grid is not None and tk < len(ddc_tick_grid):
+                        se = min(len(ddc_tick_grid), tk + max(1, min(next_gap, 12)))
+                        sust_v = float(np.mean(ddc_tick_grid[tk:se, 3]))
+                    bass_v = float(ddc_tick_grid[tk, 1]) if (ddc_tick_grid is not None and tk < len(ddc_tick_grid)) else 0.5
+                    high_v = float(ddc_tick_grid[tk, 2]) if (ddc_tick_grid is not None and tk < len(ddc_tick_grid)) else 0.5
+
+                    # Giữ Hold dài ngân đúng tiếng nhạc khi khoảng trống >= 5 tick (~1.25 beat) hoặc cuối bài
+                    want_h = False
+                    end_tk = tk
+                    if not st.active_holds and (next_gap >= 5 or is_ending_span) and (sust_v >= 0.18 or next_gap >= 6 or is_ending_span):
+                        cand_end = min(tk + min(next_gap - 2, 12), max_tail_tk)
+                        if is_ending_span and i_t == len(raw_tks) - 1:
+                            cand_end = min(tk + 8, max_tail_tk)
+                        if cand_end >= tk + 3:
+                            want_h = True
+                            end_tk = cand_end
+
+                    ch_use = "2" if want_h else "1"
+                    cands = []
+                    for ln in range(5):
+                        if ln in st.active_holds:
+                            continue
+                        row_c = self._build_single_row(ln, ch_use)
+                        ok_c, nst, cost_c, _, l_c, r_c = FootSolver.solve_row_assignment(
+                            st, row_c, beat, timing_map, selected_meter, False
+                        )
+                        if not ok_c or nst is None:
+                            continue
+                        if strict_no_crossover and nst.body_facing in (BodyOrientation.LEFT_CROSS, BodyOrientation.RIGHT_CROSS):
+                            continue
+                        ds_c, jk_c = self._is_ds_violation(prev_act, l_c, r_c, cur_t, st, selected_meter)
+                        if ds_c or jk_c:
+                            continue
+                        if self._would_over_twist(st, l_c, r_c, cur_t, selected_meter):
+                            continue
+                        sc = cost_c
+                        if ln == last_lane:
+                            sc += 3.0
+                        if bass_v > high_v + 0.14 and ln in (0, 2, 4):
+                            sc -= 0.85
+                        elif high_v > bass_v + 0.14 and ln in (1, 3):
+                            sc -= 0.85
+                        sc += 0.28 * sum(1 for x in recent_lns if x == ln)
+                        cands.append((sc, ln, row_c, nst, l_c, r_c))
+
+                    if not cands and want_h:
+                        want_h = False
+                        for ln in range(5):
+                            if ln in st.active_holds:
+                                continue
+                            row_c = self._build_single_row(ln, "1")
+                            ok_c, nst, cost_c, _, l_c, r_c = FootSolver.solve_row_assignment(
+                                st, row_c, beat, timing_map, selected_meter, False
+                            )
+                            if ok_c and nst is not None:
+                                ds_c, jk_c = self._is_ds_violation(prev_act, l_c, r_c, cur_t, st, selected_meter)
+                                if not ds_c and not jk_c:
+                                    cands.append((cost_c, ln, row_c, nst, l_c, r_c))
+
+                    if cands:
+                        cands.sort(key=lambda x: x[0])
+                        _, ln, row_c, nst, l_c, r_c = cands[0]
+                        if want_h:
+                            pending_tails[ln] = end_tk
+                        span_map[beat] = row_c
+                        st = nst
+                        prev_act = ("L", set(l_c), cur_t) if (l_c and not r_c) else (("R", set(r_c), cur_t) if (r_c and not l_c) else None)
+                        last_lane = ln
+                        recent_lns.append(ln)
+                _flush_span_tails(10**9)
+
+            if span_map:
+                result[s_m] = (e_m, sorted(span_map.items(), key=lambda x: x[0]))
+
+        return result

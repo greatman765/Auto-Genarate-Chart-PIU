@@ -4,6 +4,8 @@ import re
 from typing import Tuple, Optional, Any, Dict, Iterable
 import numpy as np
 
+from src.app_paths import resource_path
+
 
 class MusicGenre:
     CHILL_SOFT = "CHILL_SOFT"
@@ -500,9 +502,7 @@ def load_rise_skill_dna() -> Dict[str, Any]:
     global _RISE_DNA_CACHE
     if _RISE_DNA_CACHE is not None:
         return _RISE_DNA_CACHE
-    dna_path = os.path.abspath(
-        os.path.join(os.path.dirname(__file__), "..", "assets", "config", "piu_rise_skill_dna.json")
-    )
+    dna_path = resource_path("assets", "config", "piu_rise_skill_dna.json")
     try:
         if os.path.isfile(dna_path):
             with open(dna_path, "r", encoding="utf-8") as fh:
@@ -565,3 +565,164 @@ def get_rise_drill_pair_bonus(active_skills: Iterable[str], lane_a: int, lane_b:
     if p <= 0.06:
         return 0.0
     return -min(1.5, (p - 0.06) * 10.0)
+
+
+# ═══════════════════════════════════════════════════════════════════════════════
+#  BỘ ĐIỀU PHỐI KỸ THUẬT THEO 4 DẢI BPM (TRÍCH XUẤT TỪ 4.783 CHART CHÍNH HÃNG ANDAMIRO)
+#  - LOW_TECH    (< 146 BPM) : bù tốc độ chậm bằng Twist sâu 1/16, Bracket dày, Mini-Jack 1/8
+#  - MID_ARCADE  (146–175.9) : dải chuẩn vàng Arcade, uốn lượn đủ 5 nút, Twist + Staircase + Stream 1/16
+#  - HIGH_BOSS   (176–208.9) : khóa thẳng người (FORWARD) khi chạy 1/16, dồn vào Bracket-Stream & Pivot Drill
+#  - HYPER_SPEED (>= 209 BPM): chống spam "chart quỷ" — đẩy Twist/Bracket Drill về 1/8, burst 1/16 gọn + Hold hồi sức
+# ═══════════════════════════════════════════════════════════════════════════════
+
+_BPM_BAND_DNA_CACHE: Optional[Dict[str, Any]] = None
+
+
+def load_bpm_band_dna() -> Dict[str, Any]:
+    """Nạp thống kê thực nghiệm 4.783 chart pump-single chính hãng Andamiro theo 4 dải BPM (100% offline)."""
+    global _BPM_BAND_DNA_CACHE
+    if _BPM_BAND_DNA_CACHE is not None:
+        return _BPM_BAND_DNA_CACHE
+    path = resource_path("assets", "config", "piu_bpm_band_dna.json")
+    try:
+        if os.path.isfile(path):
+            with open(path, "r", encoding="utf-8") as fh:
+                data = json.load(fh)
+            if isinstance(data, dict) and isinstance(data.get("profiles"), dict):
+                _BPM_BAND_DNA_CACHE = data
+                return _BPM_BAND_DNA_CACHE
+    except Exception:
+        pass
+    _BPM_BAND_DNA_CACHE = {"profiles": {}, "trigrams_top24": {}}
+    return _BPM_BAND_DNA_CACHE
+
+
+class BPMBandPolicy:
+    LOW_TECH = "LOW_TECH"
+    MID_ARCADE = "MID_ARCADE"
+    HIGH_BOSS = "HIGH_BOSS"
+    HYPER_SPEED = "HYPER_SPEED"
+
+    @classmethod
+    def classify_band(cls, bpm: float) -> str:
+        b = float(bpm or 150.0)
+        if b < 146.0:
+            return cls.LOW_TECH
+        if b < 176.0:
+            return cls.MID_ARCADE
+        if b < 209.0:
+            return cls.HIGH_BOSS
+        return cls.HYPER_SPEED
+
+    @staticmethod
+    def tier_key(selected_meter: int) -> str:
+        m = int(selected_meter)
+        if m <= 12:
+            return "S8_12"
+        if m <= 15:
+            return "S13_15"
+        if m <= 18:
+            return "S16_18"
+        if m <= 20:
+            return "S19_20"
+        return "S21_23"
+
+    @classmethod
+    def get_policy(cls, bpm: float, selected_meter: int) -> Dict[str, Any]:
+        band = cls.classify_band(bpm)
+        tier = cls.tier_key(selected_meter)
+        m = int(selected_meter)
+        dna = load_bpm_band_dna()
+        emp = (dna.get("profiles") or {}).get(f"{band}__{tier}", {})
+
+        if band == cls.LOW_TECH:
+            # < 146 BPM: 1/16 chậm (>103ms/bước) -> tăng mật độ kỹ thuật, mở Twist sâu trên 1/16 + Bracket dày + Mini-Jack
+            nps_scale = 1.07 if m >= 16 else 1.03
+            allow_16_verse = (m >= 13)
+            allow_16_drop = (m >= 13)
+            warmup_delta = 0
+            ramp_delta = 1 if m >= 16 else 0
+            twist_16_bias = -0.70
+            prefer_twist_motif = (m >= 15)
+            bracket_dens_mult = 1.24
+            allow_mini_jack = True
+            hold_sust_scale = 1.02
+            badge = f"LOW_TECH (<146 BPM -> Twist sâu 1/16 + Bracket dày)"
+        elif band == cls.MID_ARCADE:
+            # 146–175 BPM: dải chuẩn vàng Arcade -> cân bằng Twist, Staircase 5 nút, Hold-Walk & Stream 1/16 dài
+            nps_scale = 1.00
+            allow_16_verse = (m >= 13)
+            allow_16_drop = (m >= 13)
+            warmup_delta = 0
+            ramp_delta = 0
+            twist_16_bias = 0.0
+            prefer_twist_motif = False
+            bracket_dens_mult = 1.02
+            allow_mini_jack = True
+            hold_sust_scale = 1.00
+            badge = f"MID_ARCADE (146-175 BPM -> Chuẩn Arcade 5 nút + Twist & Stream)"
+        elif band == cls.HIGH_BOSS:
+            # 176–208 BPM: 1/16 gắt (72-85ms) -> khóa người hướng thẳng trên 1/16, giảm 1/16 ở S13-15, dồn Bracket-Stream ở S20+
+            nps_scale = 0.94 if m >= 21 else (0.96 if m >= 16 else 0.98)
+            allow_16_verse = (m >= 15)   # S13-14 ở 180-205 BPM chỉ mở burst 1/16 ngắn trong Drop (chuẩn 5% 16th Andamiro!)
+            allow_16_drop = (m >= 13)
+            warmup_delta = -1 if m >= 16 else 0
+            ramp_delta = -2 if m >= 15 else -1
+            twist_16_bias = 1.35         # Phạt xoắn hông gắt trên các nốt 1/16 liên hoàn (<85ms), giữ dáng FORWARD mượt!
+            prefer_twist_motif = False
+            bracket_dens_mult = 1.08
+            allow_mini_jack = True
+            hold_sust_scale = 0.90
+            badge = f"HIGH_BOSS (176-208 BPM -> Khóa thẳng 1/16 + Bracket-Stream & Pivot Drill)"
+        else:
+            # >= 209 BPM (HYPER_SPEED): 1/16 <= 70ms -> cấm 1/16 ở S8-S14 (0% trong 4.783 chart thật!), Verse về 1/8 Groove,
+            # cấm Twist trên 1/16, cấm Mini-Jack, hạ Bracket Drill/Stream về 1/8 + tăng Hold hồi sức chống spam quá sức!
+            nps_scale = 0.85 if m >= 21 else (0.88 if m >= 16 else 0.93)
+            allow_16_verse = (m >= 16)
+            allow_16_drop = (m >= 15)    # S8-S14 ở >=209 BPM hoàn toàn không rải 1/16 (1/8 đã đạt ~7.3 NPS!)
+            warmup_delta = -2 if m >= 16 else -1
+            ramp_delta = -3 if m >= 15 else -1
+            twist_16_bias = 2.85
+            prefer_twist_motif = False
+            bracket_dens_mult = 1.12
+            allow_mini_jack = False
+            hold_sust_scale = 0.82
+            badge = f"HYPER_SPEED (>=209 BPM -> Groove 1/8 + Burst 1/16 thẳng gọn + Hold hồi sức)"
+
+        return {
+            "band": band,
+            "tier": tier,
+            "badge": badge,
+            "nps_scale": nps_scale,
+            "allow_16_verse": allow_16_verse,
+            "allow_16_drop": allow_16_drop,
+            "warmup_delta": warmup_delta,
+            "ramp_delta": ramp_delta,
+            "twist_16_bias": twist_16_bias,
+            "prefer_twist_motif": prefer_twist_motif,
+            "bracket_dens_mult": bracket_dens_mult,
+            "allow_mini_jack": allow_mini_jack,
+            "hold_sust_scale": hold_sust_scale,
+            "empirical": emp,
+        }
+
+
+def get_bpm_band_trigram_bonus(band: str, prev2: int, prev1: int, cand_lane: int) -> float:
+    """Điểm thưởng nhẹ từ top 24 chuỗi 3 bước phổ biến nhất của Andamiro ở đúng dải BPM đang chạy."""
+    tg_map = (load_bpm_band_dna().get("trigrams_top24") or {}).get(band) or {}
+    p = float(tg_map.get(f"{prev2}-{prev1}-{cand_lane}", 0.0))
+    if p <= 0.015:
+        return 0.0
+    return -min(0.85, (p - 0.015) * 18.0)
+
+
+def get_bpm_band_pair_bonus(band: str, selected_meter: int, pair: Tuple[int, int]) -> float:
+    """Điểm thưởng cặp 2 nút (Bracket/Jump) theo thống kê thật của Andamiro ở cặp (BPM Band, Level Tier)."""
+    tier = BPMBandPolicy.tier_key(selected_meter)
+    prof = ((load_bpm_band_dna().get("profiles") or {}).get(f"{band}__{tier}")) or {}
+    top_pairs = prof.get("top_pairs") or {}
+    a, b = (pair[0], pair[1]) if pair[0] <= pair[1] else (pair[1], pair[0])
+    p = float(top_pairs.get(f"{a}-{b}", 0.0))
+    if p <= 0.08:
+        return 0.0
+    return -min(0.95, (p - 0.08) * 5.5)

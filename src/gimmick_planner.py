@@ -399,6 +399,160 @@ class GimmickPlanner:
         return filtered
 
     @classmethod
+    def _apply_dynamic_speed_shifts(
+        cls,
+        speed_map: Dict[float, Tuple[float, float, int]],
+        timing_map: PiecewiseTimingMap,
+        total_measures: int,
+        measure_roles: Optional[List[str]],
+        drop_measures: List[int],
+        slow_sections: List[Tuple[int, int, float, str]],
+        target_meter: int,
+        max_song_beat: float,
+        measures: Optional[List[List[str]]] = None,
+        drives_dict: Optional[Dict[int, float]] = None,
+        rms_dict: Optional[Dict[int, float]] = None,
+    ) -> Tuple[int, float, float]:
+        """
+        Kiểu 1 (Speed Shift — Đổi tốc độ điểm nhấn 1 đoạn nhạc nhẹ duy nhất chuẩn Boss S20–S23):
+        - Toàn bộ bài giữ nguyên tốc độ gốc 1.00x (ví dụ 190 BPM) — KHÔNG bật lên xuống liên tục lúc 40 lúc 190!
+        - Chỉ chọn DUY NHẤT 1 đoạn nhạc nhẹ/lắng rõ nhất giữa bài (4–6 khuôn Breakdown/Cooldown êm, thưa nốt)
+          để hạ tốc độ đọc theo đúng cấp độ (S22–S23 ~45–55 BPM; S20–S21 ~65–80 BPM; <=S19 ~90–100 BPM),
+          nốt vẫn khớp 100% đúng tiếng nhạc (0ms lệch), hết đúng đoạn nhẹ đó bật dứt khoát về 1.00x tới hết bài!
+        Trả về (số điểm chuyển tốc, min_eff_bpm, max_eff_bpm).
+        """
+        bar_presses: List[int] = [0] * total_measures
+        if measures:
+            for m_i in range(min(total_measures, len(measures))):
+                cnt_p = 0
+                for row in measures[m_i]:
+                    toks = cls._tokenize_row(row)
+                    if any((t[1] if (t.startswith("{") and len(t) >= 4) else t) in ("1", "2") for t in toks):
+                        cnt_p += 1
+                bar_presses[m_i] = cnt_p
+        else:
+            for m_i in range(total_measures):
+                r_m = measure_roles[m_i] if (measure_roles and m_i < len(measure_roles)) else "RAMP"
+                bar_presses[m_i] = 2 if r_m == "REST" else (5 if r_m in ("WARMUP", "BREAKDOWN", "COOLDOWN", "ENDING") else 12)
+
+        roles = list(measure_roles or [])
+        drives_map = drives_dict or {}
+        rms_map = rms_dict or {}
+        drop_set = set(drop_measures)
+
+        # Khởi tạo toàn bài phẳng 1.00x (chỉ chèn DUY NHẤT 1 vùng slow-read đúng đoạn nhạc nhẹ nhất giữa bài!)
+        speed_map.clear()
+        speed_map[0.0] = (1.00, 0.0, 0)
+
+        # Tìm các ứng viên đoạn nhạc nhẹ/lắng thực sự ở khoảng 22%..82% bài (KHÔNG đè lên Drop hay luồng sấy >= 9 nốt!)
+        lo_m = max(6, int(total_measures * 0.22))
+        hi_m = min(total_measures - 4, int(total_measures * 0.84))
+        calm_flags = [False] * total_measures
+        slow_bar_set: Set[int] = set()
+        for s_m, e_m, _, _ in slow_sections:
+            for mm in range(max(0, s_m), min(total_measures, e_m + 1)):
+                slow_bar_set.add(mm)
+
+        for m_i in range(lo_m, max(lo_m, hi_m)):
+            role_m = roles[m_i] if m_i < len(roles) else "RAMP"
+            p_cnt = bar_presses[m_i]
+            if role_m in ("CLIMAX", "PRE_DROP") or m_i in drop_set or p_cnt >= 9:
+                continue
+            if role_m in ("BREAKDOWN", "COOLDOWN", "REST") or m_i in slow_bar_set or (drives_map.get(m_i, 0.6) < 0.50 and rms_map.get(m_i, 0.6) < 0.48):
+                calm_flags[m_i] = True
+
+        # Gom thành các khoảng liên tiếp (runs) và chấm điểm chọn DUY NHẤT 1 khoảng nhẹ rõ & đắt giá nhất!
+        cand_spans: List[Tuple[float, int, int]] = []  # (score, start_m, end_m_inclusive)
+        m_i = lo_m
+        while m_i < hi_m:
+            if not calm_flags[m_i]:
+                m_i += 1
+                continue
+            st_m = m_i
+            while m_i < hi_m and calm_flags[m_i]:
+                m_i += 1
+            ed_m = m_i - 1
+            span_len = ed_m - st_m + 1
+            if span_len < 2:
+                continue
+            # Cắt gọn vùng slow trong khoảng 4–6 khuôn (hoặc giữ 2–3 khuôn nếu đoạn lắng ngắn) để tạo điểm nhấn sắc gọn!
+            if span_len > 6:
+                # Lấy cửa sổ 4–6 khuôn êm nhất (RMS + drive thấp nhất) bên trong khoảng nghỉ này
+                best_sub = (999.0, st_m, st_m + 5)
+                win_len = 6 if span_len >= 8 else 4
+                for sub_s in range(st_m, ed_m - win_len + 2):
+                    sub_e = sub_s + win_len - 1
+                    avg_e = sum(0.55 * rms_map.get(k, 0.5) + 0.45 * drives_map.get(k, 0.5) for k in range(sub_s, sub_e + 1)) / win_len
+                    # Ưu tiên dính sát trước Drop tiếp theo
+                    near_drop = -0.08 if any(0 <= (dm - sub_e) <= 3 for dm in drop_measures) else 0.0
+                    if avg_e + near_drop < best_sub[0]:
+                        best_sub = (avg_e + near_drop, sub_s, sub_e)
+                st_m, ed_m = best_sub[1], best_sub[2]
+                span_len = ed_m - st_m + 1
+
+            avg_energy = sum(0.55 * rms_map.get(k, 0.5) + 0.45 * drives_map.get(k, 0.5) for k in range(st_m, ed_m + 1)) / span_len
+            has_bd = any((roles[k] if k < len(roles) else "") == "BREAKDOWN" for k in range(st_m, ed_m + 1))
+            near_drop_bonus = 0.25 if any(0 <= (dm - ed_m) <= 4 for dm in drop_measures) else 0.0
+            # Điểm càng cao càng ưu tiên: nhạc càng êm + có vai trò Breakdown + độ dài đẹp 4-6 khuôn + nằm trước Drop!
+            sc = (1.0 - avg_energy) + (0.20 if has_bd else 0.0) + near_drop_bonus + min(0.20, 0.04 * span_len)
+            cand_spans.append((sc, st_m, ed_m))
+
+        # Fallback nếu bài gần như không có Breakdown giữa bài: chọn 2–4 khuôn yên nhất trước Drop cuối (nếu thưa <= 8 nốt)
+        if not cand_spans and drop_measures:
+            for dm in reversed(drop_measures):
+                if dm >= 8:
+                    st_f = max(4, dm - 4)
+                    ed_f = dm - 1
+                    if all(bar_presses[k] <= 8 for k in range(st_f, ed_f + 1)):
+                        cand_spans.append((0.5, st_f, ed_f))
+                        break
+
+        ref_bpm = max(80.0, float(timing_map.get_bpm_at_beat(0.0)))
+        if not cand_spans:
+            return 0, ref_bpm, ref_bpm
+
+        cand_spans.sort(key=lambda x: x[0], reverse=True)
+        _, sel_s, sel_e = cand_spans[0]
+
+        b_start = float(sel_s * 4.0)
+        b_end = float((sel_e + 1) * 4.0)
+        if b_end >= max_song_beat:
+            b_end = max(b_start + 4.0, float((total_measures - 1) * 4.0))
+
+        loc_bpm = max(70.0, float(timing_map.get_bpm_at_beat(b_start)))
+        # Tốc độ slow chuẩn tương ứng đúng độ khó (tạo thử thách đọc chậm kiểu 40–90 BPM trên bài 180–200 BPM!):
+        # - S22–S23: ~45–50 BPM (0.25x trên 190–200 BPM)
+        # - S20–S21: ~65–75 BPM (0.35x trên 190–200 BPM)
+        # - <= S19 : ~85–100 BPM (0.50x trên 190–200 BPM)
+        m_lvl = int(target_meter)
+        if m_lvl >= 22:
+            target_eff_bpm = 48.0
+            base_ratio = 0.25 if loc_bpm >= 165.0 else 0.35
+        elif m_lvl >= 20:
+            target_eff_bpm = 72.0
+            base_ratio = 0.38 if loc_bpm >= 165.0 else 0.50
+        else:
+            target_eff_bpm = 92.0
+            base_ratio = 0.50
+
+        min_r = max(0.22, round(42.0 / loc_bpm, 2))
+        slow_r = round(max(min_r, min(0.55, max(base_ratio, target_eff_bpm / loc_bpm))), 2)
+        if m_lvl >= 22 and loc_bpm >= 175.0:
+            slow_r = round(max(0.22, min(0.28, 48.0 / loc_bpm)), 2)
+
+        # Chỉ ĐÚNG 1 đoạn slow duy nhất: vào gọn (delay=0.25b) -> hết đoạn bật dứt khoát 1.00x ngay Beat 0 tới hết bài!
+        speed_map[round(b_start, 4)] = (slow_r, 0.25, 0)
+        if b_end < max_song_beat:
+            speed_map[round(b_end, 4)] = (1.00, 0.0, 0)
+            shifts_applied = 2
+        else:
+            shifts_applied = 1
+
+        eff_lo = loc_bpm * slow_r
+        eff_hi = max(ref_bpm, loc_bpm)
+        return shifts_applied, eff_lo, eff_hi
+
+    @classmethod
     def plan_andamiro_gimmicks(
         cls,
         timing_map: PiecewiseTimingMap,
@@ -413,12 +567,14 @@ class GimmickPlanner:
         measure_plans: Optional[Dict[int, Any]] = None,
         target_meter: int = 16,
         ddc_tick_grid: Optional[Any] = None,
+        enable_speed_shift: bool = False,
     ) -> VisualScrollGimmickResult:
         """
-        Lập kế hoạch Gimmick toàn diện chuẩn Andamiro / PumpSanity 0.95.2 (KHÔNG dùng Slow dài gây ì mắt):
-        - "BEAT_PULSE" (Giật Nhạc Đùng Đùng Theo Bass): CHỈ giật nhịp #SCROLLS + #SPEEDS bám sát lực Kick/Sub-bass
-          thật của file nhạc (tĩnh ở đoạn êm, tăng dần ở Pre-Drop, nổ đùng đùng theo bass ở Drop; 0 Vanish/Appear/Fake/Freeze!).
+        Lập kế hoạch Gimmick toàn diện chuẩn Andamiro / PumpSanity 0.95.2:
+        - "OFF": Tắt gimmick (nếu bật thêm `enable_speed_shift=True` thì chỉ tạo hiệu ứng Đổi Tốc Độ #SPEEDS thuần).
+        - "BEAT_PULSE": Giật nhịp #SCROLLS bám sát lực Kick/Sub-bass thật của file nhạc (0 Vanish/Appear/Fake/Freeze).
         - "LIGHT" / "STANDARD" / "HEAVY": Các cấp gimmick Andamiro truyền thống.
+        - `enable_speed_shift=True` (Kiểu 1 — tùy chọn riêng): tạo đường biến tốc thị giác kiểu 40–190 BPM trên #SPEEDS (0ms lệch nhạc).
         """
         result = VisualScrollGimmickResult()
         lv = cls.normalize_level(gimmick_level, enable_flag=(str(gimmick_level).upper() != "OFF"))
@@ -428,7 +584,7 @@ class GimmickPlanner:
         timing_map.raw_tags["FAKES"] = ""
         timing_map.raw_tags["ATTACKS"] = ""
 
-        if lv == "OFF" or total_measures < 4:
+        if (lv == "OFF" and not enable_speed_shift) or total_measures < 4:
             timing_map.raw_tags["SCROLLS"] = "0.000000=1.000000"
             timing_map.raw_tags["SPEEDS"] = "0.000000=1.000000=0.000000=0"
             timing_map.raw_tags["TICKCOUNTS"] = "0.000000=4"
@@ -445,6 +601,38 @@ class GimmickPlanner:
         drop_measures = cls.identify_drop_measures(
             total_measures, drives_dict, directives, measure_roles=measure_roles
         )
+        slow_sections_all = cls.identify_slow_sections(
+            total_measures, drives_dict, rms_dict, directives, measure_roles=measure_roles
+        )
+
+        # Chế độ Đổi Tốc Độ thuần (Gimmick=OFF nhưng người dùng tích riêng Speed Shift!)
+        if lv == "OFF" and enable_speed_shift:
+            n_sh, lo_bpm, hi_bpm = cls._apply_dynamic_speed_shifts(
+                speed_map=speed_map,
+                timing_map=timing_map,
+                total_measures=total_measures,
+                measure_roles=measure_roles,
+                drop_measures=drop_measures,
+                slow_sections=slow_sections_all,
+                target_meter=target_meter,
+                max_song_beat=max_song_beat,
+                measures=measures,
+                drives_dict=drives_dict,
+                rms_dict=rms_dict,
+            )
+            result.summary_messages.append(
+                f"[SPEED SHIFT] Đổi tốc độ bám đúng nhịp nhạc {lo_bpm:.0f}–{hi_bpm:.0f} BPM ({n_sh} mốc #SPEEDS sạch, 0ms lệch nhạc, giữ 1.00x trên 1/16)."
+            )
+            result.scrolls_entries = [(0.0, 1.0)]
+            timing_map.raw_tags["SCROLLS"] = "0.000000=1.000000"
+            sorted_speeds = sorted(speed_map.items(), key=lambda x: x[0])
+            result.speeds_entries = [(b, sp, dl, u) for b, (sp, dl, u) in sorted_speeds]
+            timing_map.raw_tags["SPEEDS"] = ",\n     ".join(
+                f"{b:.6f}={sp:.6f}={dl:.6f}={u}" for b, (sp, dl, u) in sorted_speeds
+            )
+            result.tickcounts_entries = [(0.0, 4)]
+            timing_map.raw_tags["TICKCOUNTS"] = "0.000000=4"
+            return result
 
         # ==================================================================
         # CHẾ ĐỘ CHUYÊN BIỆT: BEAT_PULSE (GIẬT NHẠC ĐÙNG ĐÙNG THEO TIẾNG BASS/KICK!)
@@ -604,6 +792,24 @@ class GimmickPlanner:
                 tick_map[round(hb, 4)] = 16 if dur >= 3.5 else 12
                 tick_map[round(tb + 0.0625, 4)] = 4
 
+            if enable_speed_shift:
+                n_sh, lo_bpm, hi_bpm = cls._apply_dynamic_speed_shifts(
+                    speed_map=speed_map,
+                    timing_map=timing_map,
+                    total_measures=total_measures,
+                    measure_roles=measure_roles,
+                    drop_measures=drop_measures,
+                    slow_sections=slow_sections_all,
+                    target_meter=target_meter,
+                    max_song_beat=max_song_beat,
+                    measures=measures,
+                    drives_dict=drives_dict,
+                    rms_dict=rms_dict,
+                )
+                result.summary_messages.append(
+                    f"[SPEED SHIFT] Kết hợp đổi tốc độ bám nhạc {lo_bpm:.0f}–{hi_bpm:.0f} BPM ({n_sh} mốc #SPEEDS) cùng Beat Bounce!"
+                )
+
             result.summary_messages.append(
                 f"[BEAT PULSE] Giật nhạc đùng đùng theo Bass/Kick thật: {tier3_cnt} cú Đùng Mạnh (Drop/Sub-bass) | "
                 f"{tier2_cnt} cú Kick chính | {tier1_cnt} nhịp Groove nhẹ (0% Slow, 0% Vanish/Fake, 0ms lệch nhạc)."
@@ -637,10 +843,8 @@ class GimmickPlanner:
             )
             return result
 
-        # Chỉ dùng slow_sections để tìm vùng yên tĩnh đặt Vanish/Attacks — KHÔNG giảm tốc Slow dài nữa!
-        slow_sections = cls.identify_slow_sections(
-            total_measures, drives_dict, rms_dict, directives, measure_roles=measure_roles
-        )
+        # Chỉ dùng slow_sections để tìm vùng yên tĩnh đặt Vanish/Attacks (và đặt Speed Shift nếu người dùng tích chọn!)
+        slow_sections = slow_sections_all
 
         # ------------------------------------------------------------------
         # 1. #SCROLLS & #SPEEDS: Hiệu ứng GIẬT GIẬT NHẸ THEO NOTE (Cadence Jump Micro-Bounce đa sắc thái!)
@@ -840,6 +1044,24 @@ class GimmickPlanner:
                     )
                     atk_idx += 1
             result.attacks_entries = attacks_list
+
+        if enable_speed_shift:
+            n_sh, lo_bpm, hi_bpm = cls._apply_dynamic_speed_shifts(
+                speed_map=speed_map,
+                timing_map=timing_map,
+                total_measures=total_measures,
+                measure_roles=measure_roles,
+                drop_measures=drop_measures,
+                slow_sections=slow_sections,
+                target_meter=target_meter,
+                max_song_beat=max_song_beat,
+                measures=measures,
+                drives_dict=drives_dict,
+                rms_dict=rms_dict,
+            )
+            result.summary_messages.append(
+                f"[SPEED SHIFT] Đổi tốc độ bám đúng nhịp nhạc {lo_bpm:.0f}–{hi_bpm:.0f} BPM ({n_sh} mốc #SPEEDS, 0ms lệch nhạc)."
+            )
 
         # ------------------------------------------------------------------
         # 6. Chuẩn hóa & lưu vào timing_map.raw_tags (sắp xếp theo beat tăng dần)

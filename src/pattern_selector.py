@@ -6,6 +6,7 @@ import functools
 import logging
 import random
 from typing import List, Dict, Tuple, Optional, Any
+from src.app_paths import resource_path
 from src.pattern_parser import PatternParser
 from src.pattern_adapter import AdaptedPattern
 from src.foot_state import FootState, FootTraceEvent, MovementFamily
@@ -14,9 +15,7 @@ from src.timing import PiecewiseTimingMap
 from src.piu_knowledge import get_tier_profile, is_anatomical_bracket
 
 
-_CONFIG_DIR = os.path.join(
-    os.path.dirname(os.path.abspath(__file__)), "..", "assets", "config"
-)
+_CONFIG_DIR = resource_path("assets", "config")
 
 
 @functools.lru_cache(maxsize=1)
@@ -1466,6 +1465,42 @@ class PatternSelector:
                 prev_act_int = (cur_f, cur_lns, c_ev.time_sec)
             score += internal_ds_penalty
 
+            # 2a. CHỐNG XOẮN HÔNG ĐỘT NGỘT (OVER_TWIST >= 158° trong < 125ms — khớp chuẩn HumanDancerSimulator!)
+            if trace_events:
+                from src.foot_solver import PANEL_COORDINATES
+                def _yaw_of(l_s: set, r_s: set, fb: float) -> float:
+                    if not l_s or not r_s:
+                        return fb
+                    lx = sum(PANEL_COORDINATES[x][0] for x in l_s) / len(l_s)
+                    ly = sum(PANEL_COORDINATES[x][1] for x in l_s) / len(l_s)
+                    rx = sum(PANEL_COORDINATES[x][0] for x in r_s) / len(r_s)
+                    ry = sum(PANEL_COORDINATES[x][1] for x in r_s) / len(r_s)
+                    vx, vy = rx - lx, ry - ly
+                    if math.hypot(vx, vy) < 0.08:
+                        return fb
+                    return math.degrees(math.atan2(-vy, vx))
+
+                sim_l = set(current_state.left_foot.occupied_lanes) or {0}
+                sim_r = set(current_state.right_foot.occupied_lanes) or {4}
+                sim_yaw = _yaw_of(sim_l, sim_r, 0.0)
+                sim_prev_t = current_state.previous_event_time if current_state.previous_event_beat >= 0 else -1.0
+                over_twist_cnt = 0
+                for c_ev in trace_events:
+                    if c_ev.left_assigned:
+                        sim_l = set(c_ev.left_assigned)
+                    if c_ev.right_assigned:
+                        sim_r = set(c_ev.right_assigned)
+                    nyaw = _yaw_of(sim_l, sim_r, sim_yaw)
+                    if sim_prev_t >= 0.0:
+                        dt_tw = max(0.02, c_ev.time_sec - sim_prev_t)
+                        ydiff = abs((nyaw - sim_yaw + 180.0) % 360.0 - 180.0)
+                        if (ydiff >= 155.0 and dt_tw < 0.125) or (target_meter < 18 and abs(nyaw) >= 155.0 and dt_tw < 0.22):
+                            over_twist_cnt += 1
+                    sim_yaw = nyaw
+                    sim_prev_t = c_ev.time_sec
+                if over_twist_cnt > 0:
+                    score += 240.0 * over_twist_cnt
+
             # 2b. THƯỞNG LUỒNG PHỔ BIẾN THEO MA TRẬN (tối đa ~12 điểm)
             log_probs: List[float] = []
             if trace_events:
@@ -1532,11 +1567,15 @@ class PatternSelector:
                                   .get(preferred_grid, {}))
                     # Cho phép độ dài stream 1/16 tương ứng đúng theo level chuẩn Andamiro
                     level_run_caps = {
-                        15: 16, 16: 24, 17: 32, 18: 40, 19: 52, 20: 64, 21: 80, 22: 112, 23: 144
+                        15: 16, 16: 24, 17: 32, 18: 40, 19: 52, 20: 64, 21: 96, 22: 160, 23: 9999
                     }
                     cap_run = level_run_caps.get(target_meter, 32)
-                    if target_meter >= 21 and preferred_grid == "1/16" and energy_level >= 0.78:
-                        cap_run = 96  # S21-S23 Boss Stamina: cho phép marathon 16th mượt không bị chặt vụn
+                    if target_meter >= 23 and preferred_grid == "1/16":
+                        cap_run = 9999  # S23 Stamina Marathon: chạy xuyên suốt không phạt ngắt nhịp!
+                    elif target_meter == 22 and preferred_grid == "1/16" and energy_level >= 0.78:
+                        cap_run = 192
+                    elif target_meter == 21 and preferred_grid == "1/16" and energy_level >= 0.78:
+                        cap_run = 96
                     if combined_run > cap_run:
                         score += 12.0 * (combined_run - cap_run)
 

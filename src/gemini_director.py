@@ -10,6 +10,7 @@ from dataclasses import dataclass, field
 from typing import List, Dict, Optional, Any, Callable, Tuple
 import requests
 
+from src.app_paths import app_path, get_app_dir
 from src.section_planner import MeasurePacingPlan
 from src.genre_manager import MusicGenre, KPopLayoutPolicy, ChillLayoutPolicy
 from src.piu_knowledge import build_ai_knowledge_block
@@ -33,9 +34,7 @@ class GeminiChartDirector:
     Gửi trực tiếp file nhạc + bản đồ khuôn nhịp (Measure Timeline) lên Gemini để AI nghe cảm xúc,
     nhạc cụ, vocal, báo trống (build-up/drop) và lên kịch bản biên đạo từng câu nhạc như stepartist người thật.
     """
-    KEY_CONFIG_PATH = os.path.abspath(
-        os.path.join(os.path.dirname(__file__), "..", "assets", "config", "gemini_key.json")
-    )
+    KEY_CONFIG_PATH = app_path("assets", "config", "gemini_key.json")
     MODELS_PRIORITY = [
         "gemini-2.5-flash",
         "gemini-2.0-flash",
@@ -50,7 +49,7 @@ class GeminiChartDirector:
         found = shutil.which("ffmpeg")
         if found:
             return found
-        proj_dir = os.path.abspath(os.path.join(os.path.dirname(__file__), ".."))
+        proj_dir = get_app_dir()
         desktop_dir = os.path.join(os.path.expanduser("~"), "Desktop")
         candidates = [
             os.path.join(proj_dir, "ffmpeg.exe"),

@@ -180,11 +180,12 @@ class SectionPlanner:
             elif is_stamina_song and (drive < 0.46 or (p_rms[p] <= rms_p30 and drive <= drv_p30 and drive < 0.58)):
                 role = "BREAKDOWN"
             elif is_stamina_song and p >= 2 and (n_phrases - p) > 1 and (
-                (progress >= 0.22 and drive >= max(0.76, drv_p55))
-                or (progress >= 0.52 and drive >= max(0.72, drv_p55 - 0.04))
+                (progress >= 0.22 and drive >= max(0.74, drv_p55))
+                or (progress >= 0.52 and drive >= max(0.70, drv_p55 - 0.04))
             ):
-                # Giữ cấu trúc sóng thực tế cho Boss S21-S23: tối đa 3 phrase CLIMAX (12 khuôn) -> 1 phrase RAMP cầu nối để không thành tường sấy vô tận
-                role = "RAMP" if (consec_climax_prev and drive < 0.90) else "CLIMAX"
+                # Theo đúng độ dày âm thanh từng đoạn: nếu nhạc vẫn giữ lực mạnh liên tục (>= 0.78) thì giữ mạch CLIMAX,
+                # chỉ hạ xuống RAMP khi lực nhạc thực sự chùng nhẹ sau 3 câu CLIMAX!
+                role = "RAMP" if (consec_climax_prev and drive < 0.78) else "CLIMAX"
             elif (
                 0.22 <= progress < 0.50
                 and rms_spread >= 0.03
@@ -236,8 +237,10 @@ class SectionPlanner:
                 if m_i > last_active_m:
                     roles.append("REST")
                 else:
-                    # Câu drop vẫn có 1 khuôn RAMP dẫn vào (tránh nhảy level đột ngột)
-                    roles.append("RAMP" if (role == "CLIMAX" and k == 0) else role)
+                    # Câu drop đầu tiên sau Verse/Warmup có 1 khuôn RAMP dẫn vào;
+                    # nhưng giữa 2 câu CLIMAX nối tiếp nhau hoặc trên bài Boss Stamina thì KHÔNG cắt gãy mạch về RAMP!
+                    is_climax_entry = (role == "CLIMAX" and k == 0 and (p == 0 or phrase_roles[p - 1] != "CLIMAX") and not is_stamina_song)
+                    roles.append("RAMP" if is_climax_entry else role)
         return roles[:total_measures]
 
     @staticmethod
@@ -438,13 +441,23 @@ class SectionPlanner:
             # - S8–S14: Hold dài thu hơi thuần
             p4_bd = measure_idx % 4
             if selected_meter >= 21 and enable_hold_streams:
+                # Chống lặp 8 khuôn Hold liên tiếp giống hệt nhau trên đoạn nghỉ dài: xen kẽ Tap-Hold (p4 chẵn) & nhịp 1/8 thoáng (p4 lẻ)!
+                if p4_bd in (0, 2):
+                    return MeasurePacingPlan(
+                        role="BREAKDOWN",
+                        effective_meter=min(23, selected_meter - 1),
+                        energy_level=0.35,
+                        slots=[("HOLD_STREAM", 4.0)],
+                        categories=["HoldStreams", "Holds"],
+                        choreography_style="HOLD_STREAM"
+                    )
                 return MeasurePacingPlan(
                     role="BREAKDOWN",
-                    effective_meter=min(23, selected_meter - 1),
-                    energy_level=0.35,
-                    slots=[("HOLD_STREAM", 4.0)],
-                    categories=["HoldStreams", "Holds"],
-                    choreography_style="HOLD_STREAM"
+                    effective_meter=max(16, selected_meter - 3),
+                    energy_level=0.40,
+                    slots=[("1/8", 2.0), ("1/8", 2.0)],
+                    categories=["Runs", "Stairs", "Twists"],
+                    choreography_style="SMOOTH_SWEEP"
                 )
             if selected_meter >= 15 and enable_hold_streams and p4_bd < 3:
                 return MeasurePacingPlan(
@@ -698,6 +711,7 @@ class SectionPlanner:
                     enable_hold_streams
                     and selected_meter >= 17
                     and not is_chill
+                    and not (is_stamina_eff and selected_meter >= 22)
                     and 0.50 <= progress <= 0.72
                     and drive >= 0.60
                     and (phrase_idx % 2 == 1)
@@ -802,11 +816,11 @@ class SectionPlanner:
                 elif selected_meter == 20:
                     max_k = 5 if high_bpm_boss else 6  # S20: Stream 32-40 nốt + Crux Bracket/Drill
                 elif selected_meter == 21:
-                    max_k = 4 if high_bpm_boss else 5  # S21: Stream 24-36 nốt + Twist/Bracket giàu kỹ thuật
+                    max_k = 4 if high_bpm_boss else 6  # S21: Stream 24-48 nốt + Twist/Bracket giàu kỹ thuật
                 elif selected_meter == 22:
-                    max_k = 5 if high_bpm_boss else 6  # S22: Stream 32-44 nốt + Bracket/Drill/Twist 180°
+                    max_k = 6 if high_bpm_boss else (8 if drive >= 0.74 else 6)  # S22: đoạn nhạc dày <180 BPM chạy liền mạch, nhạc lắng tự giảm!
                 else:
-                    max_k = 6  # S23: Stream 36-48 nốt (3 khuôn cháy máy) + khuôn 4 chuyển kỹ năng Bracket/Jump/HoldStream!
+                    max_k = 7 if high_bpm_boss else (8 if drive >= 0.70 else 6)  # S23: chạy liền mạch đúng theo độ dày thực của đoạn nhạc!
 
             # GIỚI HẠN THỂ LỰC KHOA HỌC THEO BPM: Ở BPM cao (> 177 BPM), bảo vệ S13-S20 không sấy 1/16 quá sức
             if nps_16th > 11.8 and selected_meter <= 19:
@@ -851,21 +865,29 @@ class SectionPlanner:
 
             # Kỹ năng 'Cây Hold Đi Chân' (Hold-Long Stream) chuẩn Andamiro:
             # - Dưới S17 (S10–S16): xuất hiện nhiều hơn trong các câu Điệp khúc/Drop để tăng độ mượt & cảm nhạc!
-            # - Từ S17+ trở lên: giữ nhịp điểm nhấn tinh tế chuẩn Boss/Expert.
+            # - S17–S21: giữ nhịp điểm nhấn tinh tế chuẩn Boss/Expert.
+            # - S22–S23: KHÔNG ép Hold cắt giữa đoạn Drop đang dồn lực mạnh (drive >= 0.72); chỉ giữ khi nhạc vừa/chùng (hoặc user chọn LONGNOTE)!
             is_hold_stream_signature = (
                 enable_hold_streams
                 and (
                     (10 <= selected_meter <= 16 and eff_meter >= 10 and (phrase_idx % 2 == 1) and p4 in (1, 2))
                     or (selected_meter >= 17 and eff_meter >= 16 and not is_stamina_eff and selected_meter < 21 and (phrase_idx % 4 == 2) and p4 == 2)
-                    or (selected_meter >= 21 and eff_meter >= 16 and (phrase_idx % 3 == 2) and p4 == 3)
+                    or (selected_meter == 21 and eff_meter >= 16 and (phrase_idx % 3 == 2) and p4 == 3)
+                    or (selected_meter >= 22 and drive < 0.72 and (phrase_idx % 4 == 2) and p4 == 3)
                 )
             )
-            # Nhịp thở kỹ thuật chuẩn Andamiro Boss S21-S23: MỖI câu 4 khuôn (p4 == 3) đều có 1 khuôn Accent/Kỹ năng
-            # (Bracket / Cadence Jump / Hold-Stream) -> stream 1/16 đỉnh đạt 32-48 nốt cực cháy mà chân người chơi được thật!
+            # Nhịp thở kỹ thuật S21–S23 theo đúng độ dày âm thanh & BPM cục bộ (không cắt cứng mỗi 4 khuôn bất chấp nhạc!):
+            # - BPM cao (>=180) ở S22–S23: thở kỹ thuật mỗi 2 câu (8 khuôn -> ~112 nốt liên tục) thay vì cắt cụt mỗi 4 khuôn!
+            # - BPM vừa/thấp (<180) ở S22–S23 khi drive >= 0.72: cho chạy xuyên mạch CLIMAX (chỉ thở khi nhạc chùng xuống drive < 0.72)!
             is_boss_climax_accent = (
                 selected_meter >= 21
                 and not is_hold_stream_signature
                 and p4 == 3
+                and (
+                    selected_meter == 21
+                    or (drive < 0.72)
+                    or (high_bpm_boss and (phrase_idx % 2 == 1))
+                )
             )
             if is_hold_stream_signature:
                 style = "HOLD_STREAM"

@@ -1,7 +1,7 @@
 import numpy as np
 import librosa
 from dataclasses import dataclass
-from typing import Optional, Tuple, Callable
+from typing import Optional, Tuple, Callable, List
 from scipy.ndimage import maximum_filter1d
 
 @dataclass
@@ -23,6 +23,7 @@ class AudioFeatures:
     chroma_profile: Optional[np.ndarray] = None            # Ma trận Chroma 12 bán âm (nhận diện Điệp khúc / Verse lặp)
     hop_length: int = 512
     sr: int = 22050
+    detected_bpms: Optional[List[Tuple[float, float]]] = None  # Danh sách [(beat, bpm), ...] khi bật tùy chọn Multi-BPM
 
     @property
     def onset_profile(self) -> np.ndarray:
@@ -247,12 +248,195 @@ class AudioAnalyzer:
         best_offset = -best_shift
         return det_bpm, best_offset
 
+    def detect_multi_bpms(
+        self,
+        y: np.ndarray,
+        base_bpm: float,
+        base_offset: float,
+        log_fn: Optional[Callable[[str], None]] = None,
+    ) -> List[Tuple[float, float]]:
+        """
+        Dò tự động các đoạn đổi BPM thật giữa bài (Multi-BPM, vd 80-120 BPM -> 180-200 BPM).
+        Chỉ chèn mốc đổi BPM khi 1 đoạn kéo dài >= 12 giây thực sự khác tempo gốc (>= 4.0 BPM)
+        và đạt cộng hưởng nhịp rõ ràng (tránh nhảy sai bội số 2x / 0.5x trên bài 1 BPM cố định).
+        """
+        dur_sec = float(len(y)) / float(self.sr)
+        if dur_sec < 26.0:
+            return [(0.0, float(base_bpm))]
+
+        fine_hop = 256
+        onset_env, _, fr = self.extract_ddc_multiscale_mel(y, hop_length=fine_hop)
+        pks = np.where((onset_env == maximum_filter1d(onset_env, size=9)) & (onset_env > 0.12))[0]
+        if len(pks) < 24:
+            return [(0.0, float(base_bpm))]
+
+        ts_all = pks / fr
+        ws_all = onset_env[pks]
+
+        def _phasor_score_win(bpm_arr: np.ndarray, ts_w: np.ndarray, ws_w: np.ndarray) -> np.ndarray:
+            tm_mat = np.outer(bpm_arr / 60.0, ts_w) * (2.0 * np.pi)
+            p1 = np.abs(np.dot(np.exp(-1.0j * tm_mat), ws_w))
+            p2 = np.abs(np.dot(np.exp(-2.0j * tm_mat), ws_w))
+            prior = np.where((bpm_arr >= 85.0) & (bpm_arr <= 205.0), 1.08, 1.0)
+            return (p1 + 0.50 * p2) * prior
+
+        def _unfold_octave(cand_bpm: float, ts_w: np.ndarray, ws_w: np.ndarray) -> float:
+            """Nếu cand_bpm là bội số 2x giả (nửa số phách bị trống, p1(cand/2) ≈ p1(cand)), hạ về đúng BPM gốc."""
+            if cand_bpm >= 150.0 and (cand_bpm * 0.5) >= 65.0:
+                p1_cur = float(np.abs(np.dot(np.exp(-1.0j * (cand_bpm / 60.0) * 2.0 * np.pi * ts_w), ws_w)))
+                p1_half = float(np.abs(np.dot(np.exp(-1.0j * (cand_bpm * 0.5 / 60.0) * 2.0 * np.pi * ts_w), ws_w)))
+                if p1_cur > 1e-6 and (p1_half >= 0.85 * p1_cur):
+                    return cand_bpm * 0.5
+            return cand_bpm
+
+        coarse_grid = np.arange(55.0, 238.0, 0.5)
+        win_sec = 10.0
+        step_sec = 4.0
+        win_results: List[Tuple[float, float]] = []  # (center_t, est_bpm)
+
+        t_cur = 0.0
+        while t_cur + win_sec <= dur_sec + 1.0:
+            t_end = min(dur_sec, t_cur + win_sec)
+            mask = (ts_all >= t_cur) & (ts_all < t_end)
+            if int(np.sum(mask)) < 8:
+                win_results.append((0.5 * (t_cur + t_end), float(base_bpm)))
+                t_cur += step_sec
+                continue
+            ts_w = ts_all[mask]
+            ws_w = ws_all[mask]
+            sc_grid = _phasor_score_win(coarse_grid, ts_w, ws_w)
+            best_idx = int(np.argmax(sc_grid))
+            cand_b = _unfold_octave(float(coarse_grid[best_idx]), ts_w, ws_w)
+            cand_sc = float(_phasor_score_win(np.array([cand_b]), ts_w, ws_w)[0])
+            base_sc = float(_phasor_score_win(np.array([float(base_bpm)]), ts_w, ws_w)[0])
+
+            # Chống nhảy bội số giả (0.5x / 2x / 1.5x / 2/3 / 3/4 / 4/3) và chống nhiễu đoạn Breakdown êm không có trống!
+            w_sum = float(np.sum(ws_w)) + 1e-6
+            cand_coh = cand_sc / w_sum
+            ratio = cand_b / max(1.0, float(base_bpm))
+            is_harmonic_mult = (
+                abs(ratio - 0.5) < 0.05
+                or abs(ratio - 2.0) < 0.08
+                or abs(ratio - 1.5) < 0.06
+                or abs(ratio - (2.0 / 3.0)) < 0.055
+                or abs(ratio - 0.75) < 0.05
+                or abs(ratio - (4.0 / 3.0)) < 0.06
+            )
+            if abs(cand_b - base_bpm) < 3.5 or cand_coh < 0.52:
+                chosen_b = float(base_bpm)
+            elif is_harmonic_mult:
+                chosen_b = cand_b if (cand_sc >= base_sc * 1.48) else float(base_bpm)
+            else:
+                chosen_b = cand_b if (cand_sc >= base_sc * 1.35) else float(base_bpm)
+
+            win_results.append((0.5 * (t_cur + t_end), chosen_b))
+            t_cur += step_sec
+
+        if len(win_results) < 5:
+            return [(0.0, float(base_bpm))]
+
+        # Lọc trung vị 3 cửa sổ liên tiếp để khử gai nhiễu ngắn
+        raw_bpms = [b for _, b in win_results]
+        smooth_bpms: List[float] = []
+        for i in range(len(raw_bpms)):
+            lo = max(0, i - 1)
+            hi = min(len(raw_bpms), i + 2)
+            smooth_bpms.append(float(np.median(raw_bpms[lo:hi])))
+
+        # Gom thành các đoạn ổn định (plateau), mỗi đoạn khác nhau >= 4.0 BPM và dài >= 3 cửa sổ (~12s)
+        segments: List[Tuple[float, float, float]] = []  # (t_start, t_end, approx_bpm)
+        seg_start_i = 0
+        seg_bpms = [smooth_bpms[0]]
+        for i in range(1, len(smooth_bpms)):
+            cur_med = float(np.median(seg_bpms))
+            if abs(smooth_bpms[i] - cur_med) <= 3.5:
+                seg_bpms.append(smooth_bpms[i])
+            else:
+                t_s = max(0.0, win_results[seg_start_i][0] - 0.5 * step_sec)
+                t_e = win_results[i - 1][0] + 0.5 * step_sec
+                segments.append((t_s, t_e, cur_med))
+                seg_start_i = i
+                seg_bpms = [smooth_bpms[i]]
+        t_s_last = max(0.0, win_results[seg_start_i][0] - 0.5 * step_sec)
+        segments.append((t_s_last, dur_sec, float(np.median(seg_bpms))))
+
+        # Gộp các đoạn ngắn (< 12s) vào đoạn lân cận gần BPM nhất
+        cleaned: List[Tuple[float, float, float]] = []
+        for seg in segments:
+            if (seg[1] - seg[0]) < 12.0 and cleaned:
+                prev = cleaned[-1]
+                cleaned[-1] = (prev[0], seg[1], prev[2])
+            elif not cleaned:
+                cleaned.append((0.0, seg[1], seg[2]))
+            elif abs(seg[2] - cleaned[-1][2]) < 4.0:
+                prev = cleaned[-1]
+                cleaned[-1] = (prev[0], seg[1], prev[2] if (prev[1] - prev[0]) >= (seg[1] - seg[0]) else seg[2])
+            else:
+                cleaned.append(seg)
+
+        if len(cleaned) <= 1:
+            if log_fn:
+                log_fn(f"[MULTI-BPM] Bài hát giữ đều 1 BPM ổn định ({base_bpm:.2f} BPM).")
+            return [(0.0, float(base_bpm))]
+
+        # Tinh chỉnh chính xác BPM của từng đoạn về độ phân giải 0.01 BPM & khóa vào vạch khuôn 4 beat
+        refined_bpms: List[Tuple[float, float]] = []
+        cur_beat = 0.0
+        cur_time = -float(base_offset)
+
+        for idx_s, (t_s, t_e, approx_b) in enumerate(cleaned):
+            mask_s = (ts_all >= t_s) & (ts_all <= t_e)
+            if int(np.sum(mask_s)) >= 12:
+                ts_seg = ts_all[mask_s]
+                ws_seg = ws_all[mask_s]
+                fine_g = np.arange(max(45.0, approx_b - 2.0), min(245.0, approx_b + 2.0), 0.02)
+                f_sc = _phasor_score_win(fine_g, ts_seg, ws_seg)
+                best_f_idx = int(np.argmax(f_sc))
+                exact_b = _unfold_octave(float(fine_g[best_f_idx]), ts_seg, ws_seg)
+                snapped_b = round(exact_b * 2.0) / 2.0
+                cand_seg_bpm = snapped_b if abs(exact_b - snapped_b) < 0.12 else round(exact_b, 2)
+                # Xác nhận cấp đoạn: chỉ đổi sang BPM mới nếu cả đoạn thắng áp đảo base_bpm (>= 1.40x) và có độ nét nhịp thật!
+                if abs(cand_seg_bpm - base_bpm) >= 3.5:
+                    seg_new_sc = float(_phasor_score_win(np.array([cand_seg_bpm]), ts_seg, ws_seg)[0])
+                    seg_base_sc = float(_phasor_score_win(np.array([float(base_bpm)]), ts_seg, ws_seg)[0])
+                    seg_coh = seg_new_sc / (float(np.sum(ws_seg)) + 1e-6)
+                    if seg_new_sc >= seg_base_sc * 1.40 and seg_coh >= 0.50:
+                        final_seg_bpm = cand_seg_bpm
+                    else:
+                        final_seg_bpm = float(base_bpm)
+                else:
+                    final_seg_bpm = float(base_bpm)
+            else:
+                final_seg_bpm = float(base_bpm)
+
+            if idx_s == 0:
+                refined_bpms.append((0.0, float(final_seg_bpm)))
+            else:
+                prev_bpm = refined_bpms[-1][1]
+                if abs(final_seg_bpm - prev_bpm) < 4.0:
+                    continue
+                dt_seg = max(0.0, t_s - cur_time)
+                raw_b = cur_beat + dt_seg * (prev_bpm / 60.0)
+                snap_m_beat = max(cur_beat + 8.0, round(raw_b / 4.0) * 4.0)
+                cur_time = cur_time + (snap_m_beat - cur_beat) * (60.0 / prev_bpm)
+                cur_beat = snap_m_beat
+                refined_bpms.append((float(cur_beat), float(final_seg_bpm)))
+
+        if len(refined_bpms) <= 1:
+            return [(0.0, float(base_bpm))]
+
+        if log_fn:
+            seg_txt = ", ".join(f"Beat {b:.0f}={v:.2f}" for b, v in refined_bpms)
+            log_fn(f"[MULTI-BPM] Phát hiện {len(refined_bpms)} mốc đổi BPM thật: {seg_txt}")
+        return refined_bpms
+
     def analyze(
         self,
         audio_path: str,
         target_bpm: Optional[float] = None,
         log_fn: Optional[Callable[[str], None]] = None,
         progress_cb: Optional[Callable[[int], None]] = None,
+        detect_multi_bpm: bool = False,
     ) -> AudioFeatures:
         if progress_cb:
             progress_cb(12)
@@ -308,6 +492,13 @@ class AudioAnalyzer:
         onset_frames = self.ddc_adaptive_peak_picking(onset_activation, window_size=7, delta=0.07)
 
         det_bpm, best_offset = self.detect_bpm_and_offset(y, audio_path, target_bpm=target_bpm)
+        detected_bpms: Optional[List[Tuple[float, float]]] = None
+        if detect_multi_bpm and target_bpm is None:
+            if log_fn:
+                log_fn("[1/5] Đang quét đổi BPM thật giữa bài (Multi-BPM)...")
+            detected_bpms = self.detect_multi_bpms(y, det_bpm, best_offset, log_fn=log_fn)
+            if detected_bpms:
+                det_bpm = float(detected_bpms[0][1])
         if progress_cb:
             progress_cb(33)
 
@@ -328,7 +519,8 @@ class AudioAnalyzer:
             melody_pitch_profile=melody_pitch,
             chroma_profile=chroma_h,
             hop_length=self.hop_length,
-            sr=self.sr
+            sr=self.sr,
+            detected_bpms=detected_bpms,
         )
 
     @staticmethod
@@ -516,6 +708,109 @@ class AudioAnalyzer:
                 # Truy về câu gốc đầu tiên nếu q cũng là bản lặp
                 sim_map[p] = sim_map.get(best_q, best_q)
         return sim_map
+
+    @staticmethod
+    def detect_consecutive_repeat_pairs(
+        features: AudioFeatures,
+        timing_map,
+        total_measures: int,
+        ddc_tick_grid: Optional[np.ndarray] = None,
+        min_gap_bars: int = 8,
+        max_pairs: int = 10,
+    ) -> List[Tuple[int, float]]:
+        """
+        Phát hiện các đoạn nhạc lặp lại ĐÚNG 2 LẦN LIÊN TIẾP (khuôn `m` và `m + 1` lặp cùng riff giai điệu & nhịp điệu):
+        Dùng tương quan Pearson chuẩn hóa (mean-centered) trên:
+          1. Chroma 4 phách x 12 bán âm (48 chiều) -> bắt chính xác câu giai điệu / hợp âm lặp 2 lần liên tiếp
+          2. Nhịp 16 vạch (Onset + Bass + High = 48 chiều) -> bắt chính xác tiết tấu lặp 2 lần liên tiếp
+        Trả về danh sách `[(m_start, score), ...]` xếp theo độ tin cậy giảm dần (đã giãn cách `>= min_gap_bars` khuôn)
+        để biên đạo skill Gargoyle 3-Panel Side-Triangle: nhịp 1 = 3 nút Trái {0,1,2} -> nhịp 2 = 3 nút Phải {2,3,4}!
+        """
+        if features is None or total_measures < 8:
+            return []
+        chroma = getattr(features, "chroma_profile", None)
+        rms_arr = getattr(features, "rms_profile", None)
+        if chroma is None or chroma.ndim != 2 or chroma.shape[1] == 0:
+            return []
+
+        fr = float(getattr(features, "frame_rate", 0.0) or 0.0)
+        if fr <= 0.0:
+            return []
+        n_frames = chroma.shape[1]
+        onset_arr = getattr(features, "onset_activation", None)
+        kick_arr = getattr(features, "kick_flux", None)
+
+        def _pearson(a: np.ndarray, b: np.ndarray) -> float:
+            a0 = a - float(np.mean(a))
+            b0 = b - float(np.mean(b))
+            na = float(np.linalg.norm(a0))
+            nb = float(np.linalg.norm(b0))
+            if na < 1e-8 or nb < 1e-8:
+                return 0.0
+            return float(np.dot(a0, b0) / (na * nb))
+
+        c_vecs: List[np.ndarray] = []
+        r_vecs: List[np.ndarray] = []
+        m_rms: List[float] = []
+        has_grid = (ddc_tick_grid is not None and len(ddc_tick_grid) >= total_measures * 16)
+
+        for m in range(total_measures):
+            t0 = timing_map.beat_to_time(m * 4.0)
+            t1 = timing_map.beat_to_time((m + 1) * 4.0)
+            f0 = max(0, min(int(t0 * fr), n_frames - 1))
+            f1 = max(f0 + 1, min(int(t1 * fr), n_frames))
+
+            segs = []
+            for q in range(4):
+                qa = f0 + int((f1 - f0) * q / 4)
+                qb = max(qa + 1, f0 + int((f1 - f0) * (q + 1) / 4))
+                segs.append(np.mean(chroma[:, qa:min(qb, n_frames)], axis=1))
+            c_vecs.append(np.concatenate(segs).astype(np.float64))
+
+            if has_grid:
+                rv = ddc_tick_grid[m * 16:(m + 1) * 16, :3].reshape(-1).astype(np.float64)
+            else:
+                bins = []
+                for s in range(16):
+                    sa = f0 + int((f1 - f0) * s / 16)
+                    sb = max(sa + 1, f0 + int((f1 - f0) * (s + 1) / 16))
+                    ov = float(np.max(onset_arr[sa:min(sb, len(onset_arr))])) if (onset_arr is not None and sa < len(onset_arr)) else 0.0
+                    kv = float(np.max(kick_arr[sa:min(sb, len(kick_arr))])) if (kick_arr is not None and sa < len(kick_arr)) else 0.0
+                    bins.extend([ov, kv])
+                rv = np.asarray(bins, dtype=np.float64)
+            r_vecs.append(rv)
+
+            if rms_arr is not None and len(rms_arr) > f0:
+                m_rms.append(float(np.mean(rms_arr[f0:min(f1, len(rms_arr))])))
+            else:
+                m_rms.append(0.5)
+
+        act_rms = [x for x in m_rms if x >= 0.08]
+        med_rms = float(np.median(act_rms)) if act_rms else 0.30
+        rms_floor = max(0.20, 0.70 * med_rms)
+
+        cands: List[Tuple[float, int]] = []
+        for m in range(4, total_measures - 2):
+            if m_rms[m] < rms_floor or m_rms[m + 1] < rms_floor:
+                continue
+            # Loại bỏ đoạn drone/âm ngân phẳng lì không có tiết tấu rõ ràng
+            if float(np.std(r_vecs[m])) < 0.04 or float(np.std(r_vecs[m + 1])) < 0.04:
+                continue
+            pc = _pearson(c_vecs[m], c_vecs[m + 1])
+            pr = _pearson(r_vecs[m], r_vecs[m + 1])
+            align_bonus = 0.03 if (m % 2 == 0) else 0.0
+            comb = 0.55 * pc + 0.45 * pr + align_bonus
+            if (pc >= 0.48 and pr >= 0.40 and comb >= 0.54) or (pr >= 0.68 and pc >= 0.35 and comb >= 0.56):
+                cands.append((round(float(comb), 4), m))
+
+        cands.sort(key=lambda x: x[0], reverse=True)
+        picked: List[Tuple[int, float]] = []
+        for sc, m_st in cands:
+            if all(abs(m_st - ex_m) >= min_gap_bars for ex_m, _ in picked):
+                picked.append((m_st, sc))
+            if len(picked) >= max_pairs:
+                break
+        return picked
 
     @staticmethod
     def extract_ddc_tick_grid(

@@ -2,6 +2,7 @@ import json
 import os
 from typing import Dict, List, Tuple, Optional
 
+from src.app_paths import resource_path
 from src.hold_validator import HoldValidator
 from src.foot_solver import FootSolver
 from src.foot_state import FootState, FootTraceEvent
@@ -21,7 +22,7 @@ def _load_run_rules() -> dict:
     global _RUN_RULES_CACHE
     if _RUN_RULES_CACHE is not None:
         return _RUN_RULES_CACHE
-    path = os.path.join(os.path.dirname(__file__), "..", "assets", "config", "run_rules.json")
+    path = resource_path("assets", "config", "run_rules.json")
     try:
         with open(path, "r", encoding="utf-8") as fh:
             _RUN_RULES_CACHE = json.load(fh).get("levels", {})
@@ -33,7 +34,7 @@ def _load_run_rules() -> dict:
 def _load_target_nps(target_meter: int) -> Optional[float]:
     global _LEVEL_NPS_CACHE
     if _LEVEL_NPS_CACHE is None:
-        path = os.path.join(os.path.dirname(__file__), "..", "assets", "config", "level_profiles.json")
+        path = resource_path("assets", "config", "level_profiles.json")
         try:
             with open(path, "r", encoding="utf-8") as fh:
                 _LEVEL_NPS_CACHE = json.load(fh)
@@ -53,7 +54,7 @@ def _load_max_stream_length(target_meter: int) -> float:
         return 9999.0
     global _LEVEL_NPS_CACHE
     if _LEVEL_NPS_CACHE is None:
-        path = os.path.join(os.path.dirname(__file__), "..", "assets", "config", "level_profiles.json")
+        path = resource_path("assets", "config", "level_profiles.json")
         try:
             with open(path, "r", encoding="utf-8") as fh:
                 _LEVEL_NPS_CACHE = json.load(fh)
