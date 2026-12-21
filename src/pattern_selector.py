@@ -1650,8 +1650,14 @@ class PatternSelector:
                     if max_freq_6 >= 1:
                         score += 10.0 * max_freq_6
 
-            # 3b. DYNAMIC SKILL DIVERSITY: Tránh 1 bài 1 skill từ đầu đến cuối (luân phiên Run, Twist, Drill, Stair, Bracket)
-            if self._last_chosen_cat is not None:
+            # 3b. DYNAMIC SKILL DIVERSITY: Tránh 1 bài 1 skill từ đầu đến cuối (luân phiên Run, Twist, Drill, Stair, Bracket),
+            # nhưng KHÔNG phá mạch khi đang đứng đúng slot chuyên biệt (TECH_TWIST / DRILL_SURGE / STAIRS_SWEEP)!
+            style_locked_cat = (
+                (choreography_style == "TECH_TWIST" and pat.category == "Twists")
+                or (choreography_style == "DRILL_SURGE" and pat.category == "Drills")
+                or (choreography_style == "STAIRS_SWEEP" and pat.category == "Stairs")
+            )
+            if self._last_chosen_cat is not None and not style_locked_cat:
                 if pat.category == self._last_chosen_cat and self._consecutive_cat_count >= 2:
                     score += 9.0 * (self._consecutive_cat_count - 1)  # Phạt lũy tiến nếu lặp lại cùng 1 skill >= 3 lần liên tiếp
                 elif pat.category != self._last_chosen_cat and self._consecutive_cat_count >= 2:
@@ -1695,8 +1701,16 @@ class PatternSelector:
                 score -= 22.0  # Đúng đoạn Stairs Sweep: ưu tiên cầu thang 5 panel 1-7-5-9-3 mượt!
             elif choreography_style == "SMOOTH_SWEEP" and classified_family.value in ("FORWARD_RUN", "STAIRS"):
                 score -= 6.5
-            elif choreography_style == "TECH_TWIST" and (pat.category == "Twists" or classified_family.value == "TECHNICAL_TWIST" or cross_steps >= 2):
-                score -= 18.0  # Đúng đoạn Tech Twist: thưởng mạnh vắt chéo hông & đảo góc thật sự!
+            elif choreography_style == "TECH_TWIST":
+                # Đúng đoạn Tech Twist: thưởng cực mạnh mẫu có vắt chéo hông thật (Phoenix [TWIST S] & Crossover >= 2 bước),
+                # hạn chế mẫu chạy thẳng 0-crossover cướp chỗ khi user đã tích Twist!
+                if pat.category == "Twists" or classified_family.value == "TECHNICAL_TWIST" or cross_steps >= 2:
+                    tw_bonus = 24.0 + min(14.0, cross_steps * 3.2)
+                    if "phoenix_twist" in pat.tags or "crossover" in pat.tags:
+                        tw_bonus += 6.0
+                    score -= tw_bonus
+                elif cross_steps == 0 and eff_base_m >= 15 and preferred_grid in ("1/16", "1/8"):
+                    score += 12.0
             elif choreography_style == "CRUX_PEAK":
                 # Crux Section (đỉnh cao trào): thưởng mạnh Bracket, Twist, Drill bùng nổ chuẩn PIU!
                 if pat.has_brackets or pat.category == "Brackets":

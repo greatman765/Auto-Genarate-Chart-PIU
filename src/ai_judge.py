@@ -725,18 +725,21 @@ Trả ĐÚNG JSON: {{"overall_score": 88, "musicality_score": 88, "ergonomics_sc
             return s, e
 
         def _thin_16ths(start_m: int, end_m: int, label: str) -> int:
-            """Hạ 1/16 lẻ (1 tap, có beat trước cách ~0.25) xuống row trống."""
+            """Hạ 1/16 lẻ xuống 1/8 sạch (so với các beat CÒN GIỮ LẠI, tuyệt đối không xóa dây chuyền làm trống khuôn!)."""
             beats = sorted(b for b in working
                            if start_m * 4.0 - 1e-6 <= b < (end_m + 1) * 4.0 - 1e-6)
             removed = 0
+            kept_beats: List[float] = []
             for b in beats:
                 row = str(working.get(b, ""))
-                if len(row) != 5 or row.count("1") != 1 or "2" in row or "3" in row:
+                if not any(ch in ("1", "2", "3") for ch in row):
                     continue
-                has_prev_16th = any(0.23 <= float(b) - float(pb) <= 0.27 for pb in beats if pb < b)
-                if has_prev_16th:
+                is_single_tap = (len(row) == 5 and row.count("1") == 1 and "2" not in row and "3" not in row)
+                if is_single_tap and any(0.23 <= float(b) - pb <= 0.27 for pb in kept_beats):
                     working[b] = "00000"
                     removed += 1
+                else:
+                    kept_beats.append(float(b))
             if removed:
                 applied.append(f"{label}: hạ {removed} nốt 1/16 lẻ M{start_m}-M{end_m}")
             return removed

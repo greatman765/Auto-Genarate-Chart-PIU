@@ -133,25 +133,13 @@ class PumpChartGenGUI:
                 "DDC Neural Beat-Sync (Default)",
                 "Andamiro Pattern",
             ],
-            "sec_ai": " 4. AI Director ",
-            "chk_use_ai": "AI Stepartist",
-            "chk_use_judge": "AI Judge",
-            "lbl_provider": "Provider:",
-            "lbl_judge": "Judge:",
-            "judge_auto": "Auto",
-            "lbl_api_key": "API Key:",
-            "btn_save_key": "Save",
             "btn_gen": "GENERATE CHART",
             "btn_init": "Initializing (0s)...",
             "btn_proc": "Processing ({s}s)...",
-            "sec_log": " 5. Log ",
+            "sec_log": " 4. Log ",
             "btn_preview": "TIMELINE PREVIEW",
             "msg_notice": "Notice",
             "msg_no_preview": "No Preview file yet.",
-            "msg_missing_key_title": "Missing API Key",
-            "msg_missing_key_body": "Please enter API Key for {prov}.",
-            "msg_saved_title": "Saved",
-            "msg_saved_body": "Saved API Key for {prov}.",
             "msg_err_title": "Error",
             "msg_err_audio": "Please select a valid audio file.",
             "msg_err_bpm": "Invalid manual BPM value.",
@@ -213,25 +201,13 @@ class PumpChartGenGUI:
                 "Bắt Beat DDC (Mặc định)",
                 "Mẫu Andamiro",
             ],
-            "sec_ai": " 4. AI Biên Đạo ",
-            "chk_use_ai": "AI Stepartist",
-            "chk_use_judge": "AI Giám Khảo",
-            "lbl_provider": "Nhà Cung Cấp:",
-            "lbl_judge": "Giám Khảo:",
-            "judge_auto": "Tự động",
-            "lbl_api_key": "API Key:",
-            "btn_save_key": "Lưu",
             "btn_gen": "TẠO CHART",
             "btn_init": "Đang khởi tạo (0s)...",
             "btn_proc": "Đang xử lý ({s}s)...",
-            "sec_log": " 5. Nhật Ký ",
+            "sec_log": " 4. Nhật Ký ",
             "btn_preview": "TIMELINE PREVIEW",
             "msg_notice": "Thông báo",
             "msg_no_preview": "Chưa có file Preview.",
-            "msg_missing_key_title": "Thiếu Key",
-            "msg_missing_key_body": "Vui lòng nhập API Key cho {prov}.",
-            "msg_saved_title": "Đã Lưu",
-            "msg_saved_body": "Đã lưu API Key cho {prov}.",
             "msg_err_title": "Lỗi",
             "msg_err_audio": "Vui lòng chọn file audio hợp lệ.",
             "msg_err_bpm": "BPM thủ công không hợp lệ.",
@@ -269,7 +245,7 @@ class PumpChartGenGUI:
     def __init__(self, root: tk.Tk):
         self.root = root
         self.root.title("Auto Generate Chart PIU")
-        self.root.geometry("760x665")
+        self.root.geometry("760x575")
         self.lang = "en"  # Mặc định ưu tiên Tiếng Anh (có thể chuyển EN / VI ngay trên giao diện)
         self.msg_queue: queue.Queue = queue.Queue()
         self.is_generating = False
@@ -477,50 +453,6 @@ class PumpChartGenGUI:
         self.lbl_skill_active = ttk.Label(r_cfg_sk, text="[MIX]", font=("Segoe UI", 8, "bold"), foreground="#2563eb")
         self.lbl_skill_active.pack(side="right", padx=(6, 4))
 
-        # 4. AI Director
-        self.f_ai = ttk.LabelFrame(self.root, text=self._t("sec_ai"))
-        self.f_ai.pack(fill="x", **pad)
-
-        r_ai1 = ttk.Frame(self.f_ai)
-        r_ai1.pack(fill="x", padx=5, pady=2)
-        self.chk_use_ai = tk.BooleanVar(value=False)
-        self.cb_use_ai = ttk.Checkbutton(r_ai1, text=self._t("chk_use_ai"), variable=self.chk_use_ai)
-        self.cb_use_ai.pack(side="left", padx=(0, 20))
-
-        self.chk_use_judge = tk.BooleanVar(value=False)
-        self.cb_use_judge = ttk.Checkbutton(r_ai1, text=self._t("chk_use_judge"), variable=self.chk_use_judge)
-        self.cb_use_judge.pack(side="left")
-
-        r_ai_prov = ttk.Frame(self.f_ai)
-        r_ai_prov.pack(fill="x", padx=5, pady=2)
-        self.lbl_provider = ttk.Label(r_ai_prov, text=self._t("lbl_provider"))
-        self.lbl_provider.pack(side="left")
-        self.saved_ai_keys = load_all_keys()
-        self.active_provider = load_active_provider()
-        provider_displays = [AI_PROVIDERS[p]["display"] for p in PROVIDER_NAMES]
-        self.cmb_provider = ttk.Combobox(r_ai_prov, values=provider_displays, state="readonly", width=18)
-        active_idx = PROVIDER_NAMES.index(self.active_provider) if self.active_provider in PROVIDER_NAMES else 0
-        self.cmb_provider.current(active_idx)
-        self.cmb_provider.pack(side="left", padx=5)
-        self.cmb_provider.bind("<<ComboboxSelected>>", self._on_provider_changed)
-
-        self.lbl_judge = ttk.Label(r_ai_prov, text=self._t("lbl_judge"))
-        self.lbl_judge.pack(side="left", padx=(12, 0))
-        judge_choices = [self._t("judge_auto")] + provider_displays
-        self.cmb_judge_provider = ttk.Combobox(r_ai_prov, values=judge_choices, state="readonly", width=18)
-        self.cmb_judge_provider.current(0)
-        self.cmb_judge_provider.pack(side="left", padx=5)
-
-        r_ai2 = ttk.Frame(self.f_ai)
-        r_ai2.pack(fill="x", padx=5, pady=(2, 4))
-        self.lbl_api_key = ttk.Label(r_ai2, text=self._t("lbl_api_key"))
-        self.lbl_api_key.pack(side="left")
-        self.txt_ai_key = ttk.Entry(r_ai2, show="*")
-        self.txt_ai_key.pack(side="left", fill="x", expand=True, padx=5)
-        self.btn_save_key = ttk.Button(r_ai2, text=self._t("btn_save_key"), command=self._save_ai_key)
-        self.btn_save_key.pack(side="right")
-
-        self._refresh_provider_ui()
         self._on_mode_changed()
         self._on_beat_sync_changed()
 
@@ -533,7 +465,7 @@ class PumpChartGenGUI:
         )
         self.btn_gen.pack(fill="x", padx=12, pady=(6, 4), ipady=5)
 
-        # 5. Log & Tiến trình
+        # 4. Log & Tiến trình
         self.f_log = ttk.LabelFrame(self.root, text=self._t("sec_log"))
         self.f_log.pack(fill="both", expand=True, **pad)
         self.progress = ttk.Progressbar(self.f_log, mode="determinate")
@@ -622,20 +554,6 @@ class PumpChartGenGUI:
         self.cmb_beat_sync.configure(values=self._t("beat_sync_values"))
         self.cmb_beat_sync.current(min(sync_idx, len(self._t("beat_sync_values")) - 1))
         self._on_beat_sync_changed()
-
-        self.f_ai.configure(text=self._t("sec_ai"))
-        self.cb_use_ai.configure(text=self._t("chk_use_ai"))
-        self.cb_use_judge.configure(text=self._t("chk_use_judge"))
-        self.lbl_provider.configure(text=self._t("lbl_provider"))
-        self.lbl_judge.configure(text=self._t("lbl_judge"))
-        judge_idx = max(0, self.cmb_judge_provider.current())
-        provider_displays = [AI_PROVIDERS[p]["display"] for p in PROVIDER_NAMES]
-        judge_vals = [self._t("judge_auto")] + provider_displays
-        self.cmb_judge_provider.configure(values=judge_vals)
-        self.cmb_judge_provider.current(min(judge_idx, len(judge_vals) - 1))
-        self.lbl_api_key.configure(text=self._t("lbl_api_key"))
-        self.btn_save_key.configure(text=self._t("btn_save_key"))
-        self._refresh_provider_ui()
 
         if not self.is_generating:
             self.btn_gen.configure(text=self._t("btn_gen"))
@@ -928,22 +846,6 @@ class PumpChartGenGUI:
         except ValueError:
             intro_skip = 16.0
 
-        # Lưu key hiện tại trước khi chạy
-        cur_prov = self._get_selected_provider()
-        cur_key = self.txt_ai_key.get().strip()
-        if cur_key:
-            self.saved_ai_keys[cur_prov] = cur_key
-            save_all_keys(self.saved_ai_keys, cur_prov)
-
-        # Xác định nhà cung cấp Giám khảo AI (tự động cùng hãng hoặc hãng khác đã lưu key)
-        judge_idx = self.cmb_judge_provider.current()
-        if judge_idx > 0 and (judge_idx - 1) < len(PROVIDER_NAMES):
-            judge_prov = PROVIDER_NAMES[judge_idx - 1]
-            judge_key = cur_key if judge_prov == cur_prov else self.saved_ai_keys.get(judge_prov, "")
-        else:
-            judge_prov = cur_prov
-            judge_key = cur_key
-
         # Dùng chỉ mục dropdown để hoạt động chính xác 100% ở cả Tiếng Anh lẫn Tiếng Việt!
         genre_idx = self.cmb_genre.current()
         genre_val = ("AUTO", "CHILL_SOFT", "KPOP_VOCAL", "EXPLOSIVE_EDM")[genre_idx if 0 <= genre_idx < 4 else 0]
@@ -969,6 +871,22 @@ class PumpChartGenGUI:
 
         skill_focus_val = self._get_selected_skill_focus()
 
+        # Nếu bài nằm cùng folder .ssc gốc nhưng user ĐÃ TỰ SỬA ô BPM bằng tay (vd: nhân đôi 98 -> 196),
+        # tuyệt đối tôn trọng BPM user gõ thay vì âm thầm đè lại bằng BPM cũ của file .ssc!
+        eff_ssc_bpms = None
+        if (not auto_bpm) and self.loaded_ssc_bpms:
+            orig_b0 = float(self.loaded_ssc_bpms[0][1])
+            if abs(bpm - orig_b0) <= 0.05:
+                eff_ssc_bpms = list(self.loaded_ssc_bpms)
+            elif len(self.loaded_ssc_bpms) > 1 and orig_b0 > 1.0:
+                ratio = bpm / orig_b0
+                if abs(ratio - 2.0) <= 0.05 or abs(ratio - 0.5) <= 0.05:
+                    eff_ssc_bpms = [(float(k), round(float(v) * ratio, 3)) for k, v in self.loaded_ssc_bpms]
+                else:
+                    eff_ssc_bpms = None
+            else:
+                eff_ssc_bpms = None
+
         config = GenerationJobConfig(
             audio_path=audio_path,
             title=self.txt_title.get().strip() or os.path.splitext(os.path.basename(audio_path))[0],
@@ -981,14 +899,14 @@ class PumpChartGenGUI:
             manual_offset_str=self.txt_offset.get().strip(),
             auto_align_offset=self.chk_auto_offset.get(),
             open_output_folder=self.chk_open_folder.get(),
-            ssc_bpms=None if auto_bpm else self.loaded_ssc_bpms,
-            use_ai_director=self.chk_use_ai.get(),
-            ai_provider=cur_prov,
-            ai_api_key=cur_key,
+            ssc_bpms=eff_ssc_bpms,
+            use_ai_director=False,
+            ai_provider="gemini",
+            ai_api_key="",
             strict_no_crossover=self.chk_strict_no_cross.get(),
-            use_ai_judge=self.chk_use_judge.get(),
-            judge_provider=judge_prov,
-            judge_api_key=judge_key,
+            use_ai_judge=False,
+            judge_provider="gemini",
+            judge_api_key="",
             use_gimmicks=use_gimmicks_flag,
             gimmick_level=gimmick_level,
             music_genre=genre_val,
@@ -1099,14 +1017,35 @@ class PumpChartGenGUI:
 
             final_bpm = features.detected_bpm if config.auto_detect_bpm else config.target_bpm
             final_offset = features.optimal_offset if config.auto_align_offset else float(config.manual_offset_str or 0.0)
-            self.msg_queue.put(("set_timing", (final_bpm, final_offset)))
 
             if config.ssc_bpms:
                 bpms_to_use = config.ssc_bpms
+                final_bpm = float(bpms_to_use[0][1])
             elif getattr(config, "detect_multi_bpm", False) and features.detected_bpms:
                 bpms_to_use = features.detected_bpms
+                final_bpm = float(bpms_to_use[0][1])
             else:
                 bpms_to_use = [(0.0, final_bpm)]
+
+            self.msg_queue.put(("set_timing", (final_bpm, final_offset)))
+
+            chart_mode = str(getattr(config, "chart_mode", "single") or "single").lower().strip()
+            selected_meter = int(str(config.difficulty).split()[0].upper().replace("S", ""))
+
+            # Tự động nhân đôi BPM lưới cho các bài nền chậm (< 115 BPM ở S19-S20, < 125 BPM ở S21-S23)
+            # để lưới 1/16 đạt đủ lực NPS chuẩn Boss (giữ nguyên đồng bộ 0ms & giữ nguyên thời lượng Intro tính bằng giây!).
+            base_bpm_for_genre = float(final_bpm)
+            effective_intro_cfg = float(config.intro_skip_beats)
+            half_bpm_thresh = 125.0 if selected_meter >= 21 else (115.0 if selected_meter >= 19 else 0.0)
+            if chart_mode == "single" and half_bpm_thresh > 0.0 and 65.0 <= base_bpm_for_genre < half_bpm_thresh:
+                bpms_to_use = [(float(b_k) * 2.0, round(float(b_v) * 2.0, 3)) for b_k, b_v in bpms_to_use]
+                final_bpm = float(bpms_to_use[0][1])
+                effective_intro_cfg = float(config.intro_skip_beats) * 2.0
+                self.msg_queue.put((
+                    "log",
+                    f"[HIGH-LEVEL BPM x2] Cấp S{selected_meter} trên nền {base_bpm_for_genre:.2f} BPM -> "
+                    f"tự động nhân đôi lưới lên {final_bpm:.2f} BPM (giữ nguyên sync 0ms) để đủ mật độ S{selected_meter}!"
+                ))
 
             if len(bpms_to_use) > 1:
                 bpm_range_str = f"{min(v for _, v in bpms_to_use):.1f}–{max(v for _, v in bpms_to_use):.1f} ({len(bpms_to_use)} mốc)"
@@ -1117,16 +1056,14 @@ class PumpChartGenGUI:
             timing_map = PiecewiseTimingMap(offset=final_offset, bpms=bpms_to_use)
             total_beats = timing_map.time_to_beat(features.duration)
             total_measures = int(np.ceil(total_beats / 4.0))
-            chart_mode = str(getattr(config, "chart_mode", "single") or "single").lower().strip()
-            selected_meter = int(str(config.difficulty).split()[0].upper().replace("S", ""))
 
             # Tự động nhận diện đoạn ca sĩ cất lời sớm trong phần Intro:
             # - Nhạc Instrumental / beat dạo đầu -> giữ nguyên Intro Beats mặc định (16 beat như cũ).
             # - Nhạc có lời mà ca sĩ hát sớm hơn mốc Intro -> tự động bắt đầu rải nốt ngay tại khuôn cất lời!
             effective_intro_beats, early_vocal_m = AudioAnalyzer.detect_early_vocal_start_beat(
-                config.audio_path, timing_map, config.intro_skip_beats
+                config.audio_path, timing_map, effective_intro_cfg
             )
-            if early_vocal_m is not None and effective_intro_beats < float(config.intro_skip_beats):
+            if early_vocal_m is not None and effective_intro_beats < effective_intro_cfg:
                 t_voc = timing_map.beat_to_time(effective_intro_beats)
                 self.msg_queue.put((
                     "log",
@@ -1199,7 +1136,7 @@ class PumpChartGenGUI:
                 song_title=config.title,
                 artist=config.artist,
                 audio_features=features,
-                bpm=final_bpm,
+                bpm=base_bpm_for_genre,
                 manual_override=manual_genre
             )
             coop_tier_cfg = str(getattr(config, "coop_difficulty_tier", "AUTO") or "AUTO").upper().strip()
@@ -2114,6 +2051,7 @@ class PumpChartGenGUI:
                                 has_brk_m = SkillFocus.BRACKET_JUMP in active_drop_skills
                                 has_drill_m = SkillFocus.DRILL_JACK in active_drop_skills
                                 has_ln_m = SkillFocus.LONGNOTE in active_drop_skills
+                                has_twist_m = SkillFocus.TWIST in active_drop_skills
                                 is_mix_m = (len(active_drop_skills) == 0)
                                 rot_m = (m // 4) % 4
                                 if has_ln_m and (m % 4 == 3):
@@ -2124,6 +2062,9 @@ class PumpChartGenGUI:
                                     plan.slots = [("bracket", 2.0), ("1/16", 2.0)]
                                     plan.categories = ["Brackets", "Stairs", "Runs", "Twists"]
                                     plan.choreography_style = "CRUX_PEAK"
+                                elif has_twist_m and (not has_drill_m or (m // 4) % 2 == 1):
+                                    plan.categories = ["Twists", "Runs", "Stairs"]
+                                    plan.choreography_style = "TECH_TWIST"
                                 elif has_drill_m or (is_mix_m and rot_m == 3 and m % 2 == 1):
                                     plan.categories = ["Drills", "Stairs", "Runs", "Twists"]
                                     plan.choreography_style = "DRILL_SURGE"
@@ -2320,7 +2261,7 @@ class PumpChartGenGUI:
 
                         # Nguyên tắc vàng: Mở bài / Verse đi chân trung tính đồng nhất;
                         # chỉ khi tới đoạn PRE_DROP & CLIMAX (Drop) mới bung các kỹ năng đã tích (hỗ trợ kết hợp nhiều skill)!
-                        if active_drop_skills and not andamiro_marathon_on and plan.role in ("CLIMAX", "PRE_DROP") and m not in pre_drop_hold_measures:
+                        if active_drop_skills and not andamiro_marathon_on and (plan.role in ("CLIMAX", "PRE_DROP") or measure_roles[m] == "CLIMAX") and m not in pre_drop_hold_measures:
                             cur_p_ord = andamiro_drop_ord.get(m // 4, m // 4)
                             cur_drop_sk = active_drop_skills[cur_p_ord % len(active_drop_skills)]
                             has_brk_combo = SkillFocus.BRACKET_JUMP in active_drop_skills
