@@ -160,7 +160,7 @@ class AudioAnalyzer:
         và khóa pha Offset theo kỹ thuật hợp nhất đa dải FFT + tách trống HPSS (chống giọng hát kéo lệch nhịp).
         """
         fine_hop = 256
-        onset_full, kick_full, fr = self.extract_ddc_multiscale_mel(y, hop_length=fine_hop)
+        onset_full, kick_full, snare_full, _, fr = self.extract_ddc_multiband_fluxes(y, hop_length=fine_hop)
 
         # Khi bài có tiếng trống thật (perc_share >= 0.18), ưu tiên nhánh HPSS Percussive (y_perc)
         # để triệt tiêu nhiễu phụ âm / hát lơi nhịp của giọng ca sĩ khi khóa BPM & Offset!
@@ -172,16 +172,19 @@ class AudioAnalyzer:
                 use_perc = True
 
         if use_perc and y_perc is not None:
-            onset_perc, kick_perc, _ = self.extract_ddc_multiscale_mel(y_perc, hop_length=fine_hop)
+            onset_perc, kick_perc, snare_perc, _, _ = self.extract_ddc_multiband_fluxes(y_perc, hop_length=fine_hop)
             n_min = min(len(onset_full), len(onset_perc))
             onset_env = 0.72 * onset_perc[:n_min] + 0.28 * onset_full[:n_min]
             onset_env = onset_env / (float(np.max(onset_env)) + 1e-8)
             ddc_kick_flux = 0.72 * kick_perc[:n_min] + 0.28 * kick_full[:n_min]
             ddc_kick_flux = ddc_kick_flux / (float(np.max(ddc_kick_flux)) + 1e-8)
+            snare_env = 0.72 * snare_perc[:n_min] + 0.28 * snare_full[:n_min]
+            snare_env = snare_env / (float(np.max(snare_env)) + 1e-8)
             y_for_transient = y_perc
         else:
             onset_env = onset_full
             ddc_kick_flux = kick_full
+            snare_env = snare_full
             y_for_transient = y
 
         if target_bpm is not None and target_bpm > 0.0:
@@ -196,6 +199,9 @@ class AudioAnalyzer:
                 k_pks = np.where((ddc_kick_flux == maximum_filter1d(ddc_kick_flux, size=9)) & (ddc_kick_flux > 0.12))[0]
                 kts = k_pks / fr
                 kws = ddc_kick_flux[k_pks]
+                s_pks = np.where((snare_env == maximum_filter1d(snare_env, size=9)) & (snare_env > 0.12))[0]
+                sts = s_pks / fr
+                sws = snare_env[s_pks]
 
                 def _phasor_parts(bpm_arr: np.ndarray, t_a: np.ndarray, w_a: np.ndarray):
                     tm_mat = np.outer(bpm_arr / 60.0, t_a) * (2.0 * np.pi)
@@ -214,19 +220,25 @@ class AudioAnalyzer:
                 c_scores = _phasor_score(coarse_bpms)
                 b0 = float(coarse_bpms[int(np.argmax(c_scores))])
 
-                # 1) Khử nhân đôi 2x giả (vd Pop/Vocal 110-114 BPM bị nhân đôi thành 220-228 BPM):
-                # Nhạc Hardcore 199-222 BPM thật có Kick đều mọi phách -> tỷ lệ phasor nửa nhịp kp1_half/kp1_full ~0.30.
-                # Nhạc Pop 110-114 BPM bị nhân đôi chỉ có Kick mạnh ở phách chẵn -> kp1_half/kp1_full >= 0.55!
+                # 1) Khử nhân đôi 2x giả (vd Pop/Vocal/Double-Kick 110-116 BPM bị nhân đôi thành 220-232 BPM):
+                # - Nhạc Hardcore 199-222 BPM thật (Rebellion, FREEDOM DiVE) có cả Kick lẫn Snare đều mọi phách:
+                #   kp1_ratio <= 0.32 VÀ sn1_ratio <= 0.41!
+                # - Nhạc 110-116 BPM bị nhân đôi (Dynamite, Butter, The Stranger) có Snare/Backbeat hoặc Kick dồn ở nửa nhịp:
+                #   (kp1_ratio >= 0.48 & p1_ratio >= 0.48) HOẶC (sn1_ratio >= 0.48 & kp1_ratio >= 0.36 & p1_ratio >= 0.44)!
                 if b0 >= 190.0 and (b0 * 0.5) >= 92.0 and len(kts) >= 8:
                     p1_full = float(_phasor_parts(np.array([b0]), ts, ws)[1][0])
                     p1_half = float(_phasor_parts(np.array([b0 * 0.5]), ts, ws)[1][0])
                     kp1_full = float(_phasor_parts(np.array([b0]), kts, kws)[1][0])
                     kp1_half = float(_phasor_parts(np.array([b0 * 0.5]), kts, kws)[1][0])
-                    if (
-                        p1_full > 1e-6
-                        and kp1_full > 1e-6
-                        and (kp1_half / kp1_full) >= 0.48
-                        and (p1_half / p1_full) >= 0.48
+                    p1_ratio = p1_half / max(1e-6, p1_full)
+                    kp1_ratio = kp1_half / max(1e-6, kp1_full)
+                    sn1_ratio = 0.0
+                    if len(sts) >= 8:
+                        sn1_full = float(_phasor_parts(np.array([b0]), sts, sws)[1][0])
+                        sn1_half = float(_phasor_parts(np.array([b0 * 0.5]), sts, sws)[1][0])
+                        sn1_ratio = sn1_half / max(1e-6, sn1_full)
+                    if (kp1_ratio >= 0.48 and p1_ratio >= 0.48) or (
+                        sn1_ratio >= 0.48 and kp1_ratio >= 0.36 and p1_ratio >= 0.44
                     ):
                         b0 = b0 * 0.5
 

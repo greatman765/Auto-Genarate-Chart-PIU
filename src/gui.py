@@ -332,33 +332,40 @@ class PumpChartGenGUI:
         r_t.pack(fill="x", padx=5, pady=3)
         self.lbl_bpm = ttk.Label(r_t, text=self._t("lbl_bpm"))
         self.lbl_bpm.pack(side="left")
-        self.txt_bpm = ttk.Entry(r_t, width=8)
+        self.txt_bpm = ttk.Entry(r_t, width=7)
         self.txt_bpm.insert(0, "160.0")
-        self.txt_bpm.pack(side="left", padx=4)
+        self.txt_bpm.pack(side="left", padx=3)
+        self.txt_bpm.bind("<KeyRelease>", self._update_intro_seconds_label)
+        self.txt_bpm.bind("<FocusOut>", self._update_intro_seconds_label)
 
         self.chk_auto_bpm = tk.BooleanVar(value=True)
         self.cb_auto_bpm = ttk.Checkbutton(r_t, text=self._t("chk_auto_bpm"), variable=self.chk_auto_bpm)
-        self.cb_auto_bpm.pack(side="left", padx=6)
+        self.cb_auto_bpm.pack(side="left", padx=4)
 
         self.chk_multi_bpm = tk.BooleanVar(value=False)
         self.cb_multi_bpm = ttk.Checkbutton(r_t, text=self._t("chk_multi_bpm"), variable=self.chk_multi_bpm)
-        self.cb_multi_bpm.pack(side="left", padx=4)
+        self.cb_multi_bpm.pack(side="left", padx=3)
 
         self.lbl_offset = ttk.Label(r_t, text=self._t("lbl_offset"))
-        self.lbl_offset.pack(side="left", padx=(10, 0))
-        self.txt_offset = ttk.Entry(r_t, width=9)
+        self.lbl_offset.pack(side="left", padx=(8, 0))
+        self.txt_offset = ttk.Entry(r_t, width=8)
         self.txt_offset.insert(0, "0.0000")
-        self.txt_offset.pack(side="left", padx=4)
+        self.txt_offset.pack(side="left", padx=3)
 
         self.chk_auto_offset = tk.BooleanVar(value=True)
         self.cb_auto_offset = ttk.Checkbutton(r_t, text=self._t("chk_auto_offset"), variable=self.chk_auto_offset)
-        self.cb_auto_offset.pack(side="left", padx=6)
+        self.cb_auto_offset.pack(side="left", padx=4)
 
         self.lbl_intro = ttk.Label(r_t, text=self._t("lbl_intro"))
-        self.lbl_intro.pack(side="left", padx=(12, 2))
-        self.spn_intro = ttk.Spinbox(r_t, from_=0, to=128, width=5)
+        self.lbl_intro.pack(side="left", padx=(8, 2))
+        self.spn_intro = ttk.Spinbox(r_t, from_=0, to=128, width=4, command=self._update_intro_seconds_label)
         self.spn_intro.set(16)
-        self.spn_intro.pack(side="left", padx=4)
+        self.spn_intro.pack(side="left", padx=(2, 2))
+        self.spn_intro.bind("<KeyRelease>", self._update_intro_seconds_label)
+        self.spn_intro.bind("<FocusOut>", self._update_intro_seconds_label)
+        self.lbl_intro_sec = ttk.Label(r_t, text="(~6.0s)", font=("Segoe UI", 8), foreground="#475569")
+        self.lbl_intro_sec.pack(side="left", padx=(2, 2))
+        self._update_intro_seconds_label()
 
         # 3. Gameplay Settings (tinh gọn: ẩn các tùy chọn phụ như mở thư mục / chống chéo chân / hold stream, chỉ giữ Gimmick!)
         self.f_chart = ttk.LabelFrame(self.root, text=self._t("sec_chart"))
@@ -750,6 +757,22 @@ class PumpChartGenGUI:
             parent=self.root,
         )
 
+    def _update_intro_seconds_label(self, _event=None):
+        """Hiển thị tự động số giây tương ứng của ô Intro Beats theo BPM hiện tại (vd: (~6.0s))."""
+        try:
+            beats = float(self.spn_intro.get().strip())
+            bpm = float(self.txt_bpm.get().strip())
+            if bpm > 10.0 and beats >= 0.0:
+                secs = beats * 60.0 / bpm
+                self.lbl_intro_sec.configure(text=f"(~{secs:.1f}s)")
+            else:
+                self.lbl_intro_sec.configure(text="")
+        except Exception:
+            try:
+                self.lbl_intro_sec.configure(text="")
+            except Exception:
+                pass
+
     def browse_audio(self):
         f = filedialog.askopenfilename(filetypes=[("Audio Files", "*.mp3 *.ogg *.wav")])
         if not f:
@@ -808,6 +831,7 @@ class PumpChartGenGUI:
                                 self.txt_offset.insert(0, f"{off_v:.4f}")
                                 self.chk_auto_bpm.set(False)
                                 self.chk_auto_offset.set(False)
+                                self._update_intro_seconds_label()
                                 found_ssc = True
                                 self.msg_queue.put(("log", f"[SSC SYNC] Đã nạp chuẩn BPM={bpms_list[0][1]} & Offset={off_v:.4f}s từ {fn}"))
                                 break
@@ -836,6 +860,7 @@ class PumpChartGenGUI:
                     self.txt_bpm.insert(0, f"{bpm_val:.2f}")
                     self.txt_offset.delete(0, "end")
                     self.txt_offset.insert(0, f"{off_val:.4f}")
+                    self._update_intro_seconds_label()
                 elif msg_type == "finished":
                     self.is_generating = False
                     self.btn_gen.configure(state="normal", text=self._t("btn_gen"))
@@ -1408,7 +1433,11 @@ class PumpChartGenGUI:
                         )
                         neural_slow_bars = []
                         for m_i in range(max(2, int(effective_intro_beats // 4.0)), max(0, total_measures - 2)):
-                            if ddc_slow_mask[m_i] and measure_roles[m_i] not in ("REST", "ENDING"):
+                            if (
+                                ddc_slow_mask[m_i]
+                                and measure_roles[m_i] not in ("REST", "ENDING")
+                                and not (measure_drives[m_i] >= 0.72 and measure_rms[m_i] >= 0.58)
+                            ):
                                 measure_roles[m_i] = "BREAKDOWN"
                                 neural_slow_bars.append(m_i)
                         if neural_slow_bars:
@@ -1446,7 +1475,7 @@ class PumpChartGenGUI:
                         continue
                     med_d, med_r = float(np.median(nb_d)), float(np.median(nb_r))
                     drive_dip = measure_drives[m_i] < dip_d_ratio * med_d and measure_drives[m_i] < dip_d_ceil
-                    rms_dip = measure_rms[m_i] < dip_r_ratio * med_r and measure_rms[m_i] >= 0.12
+                    rms_dip = measure_rms[m_i] < dip_r_ratio * med_r and measure_rms[m_i] >= 0.12 and measure_drives[m_i] < 0.72
                     if drive_dip or rms_dip:
                         dip_bars.append(m_i)
                 for m_i in dip_bars:

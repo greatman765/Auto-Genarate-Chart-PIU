@@ -2,57 +2,43 @@
 
 Dev by GreatMan
 
-Công cụ tạo chart Pump It Up (.ssc) tự động từ file nhạc MP3/OGG/WAV — chạy 100% offline, hỗ trợ Pump-Single (S8–S23) và Co-op x2 (5 cấp độ), tạo xong copy vào game là chơi ngay.
-
----
+Công cụ tạo chart Pump It Up định dạng ssc tự động từ file nhạc MP3, OGG, WAV. Chạy hoàn toàn offline, hỗ trợ chế độ Pump-Single từ S8 đến S23 và Co-op x2 cho 2 người chơi, tạo xong copy vào game là chơi ngay.
 
 ## Yêu cầu cài đặt
 
-- Hệ điều hành: Windows 10 / 11
-- Python 3.10 trở lên (khi cài Python, nhớ tích chọn "Add Python to PATH")
-- Các thư viện Python cần thiết: `numpy`, `scipy`, `librosa`, `soundfile`, `requests`, `torch`
+- Hệ điều hành Windows 10 hoặc 11
+- Python 3.10 trở lên, khi cài Python nhớ tích chọn Add Python to PATH
+- Các thư viện cần thiết gồm numpy, scipy, librosa, soundfile, requests, torch
 
-Cách cài thư viện (chỉ cần làm 1 lần duy nhất):
-Mở Command Prompt hoặc PowerShell trong thư mục chứa tool và chạy lệnh:
+Cách cài thư viện chỉ cần làm 1 lần duy nhất. Mở Command Prompt hoặc PowerShell trong thư mục chứa tool rồi chạy lệnh sau:
 
-```bash
+```
 pip install -r requirements.txt
 ```
 
-Lưu ý: Chỉ cần kết nối mạng lúc cài thư viện. Sau khi cài xong, toàn bộ quá trình tạo chart chạy 100% offline và không cần API Key.
-
----
+Chỉ cần mạng lúc cài thư viện. Sau khi cài xong, toàn bộ quá trình tạo chart chạy 100% offline và không cần API Key.
 
 ## Hướng dẫn sử dụng
 
-1. Mở ứng dụng:
-   Nháy đúp file `CHAY_APP.bat` (hoặc chạy `python app.py`). Giao diện mặc định là Tiếng Anh, có thể đổi sang Tiếng Việt ở góc trên cùng.
-
-2. Chọn nhạc và mức độ:
-   Chọn file nhạc tại mục `Audio -> Browse...`, sau đó chọn `Difficulty` (ví dụ `S15`, `S18`, `S22` hoặc `Co-op x2`). Các mục còn lại đã để sẵn mặc định tối ưu, bạn có thể giữ nguyên.
-
-3. Tạo chart:
-   Bấm GENERATE CHART và chờ vài giây để tool xử lý.
-
-4. Copy vào game để chơi:
-   - Vào thư mục `output/<Ten Bai>/` và copy nguyên thư mục đó.
-   - Dán vào bên trong 1 thư mục Pack của game, ví dụ: `PumpSanity\Songs\CustomPack\<Ten Bai>\` (không dán trực tiếp ra ngoài thư mục `Songs\`).
-   - Nếu PumpSanity đang bật `FastLoad`, bấm `Reload Songs` trong phần Options (hoặc xóa file `Cache\index.cache`) để game quét nhận bài mới.
-   - File `.ssc` đã tạo sẵn các thẻ `#BANNER:`, `#BACKGROUND:`, `#PREVIEWVID:`, `#BGCHANGES:` để bạn tự gắn thêm ảnh hoặc video nền nếu muốn.
-
----
+1. Nháy đúp file CHAY_APP.bat để mở ứng dụng. Giao diện mặc định là Tiếng Anh, có thể đổi sang Tiếng Việt ở góc trên cùng bên phải.
+2. Bấm Browse ở mục Audio để chọn file nhạc, sau đó chọn độ khó ở mục Difficulty như S15, S18, S22 hoặc đổi sang chế độ Co-op x2. Các mục còn lại đã để mặc định sẵn, bạn có thể giữ nguyên.
+3. Bấm GENERATE CHART và chờ vài giây để tool xử lý. Có thể bấm TIMELINE PREVIEW sau khi tạo xong để xem trước toàn bộ chart trên trình duyệt.
+4. Vào thư mục output, copy nguyên thư mục bài vừa tạo và dán vào bên trong một thư mục Pack của game, ví dụ PumpSanity\Songs\CustomPack\TenBai, không dán trực tiếp ra ngoài thư mục Songs. Nếu game đang bật FastLoad, bấm Reload Songs trong phần Options hoặc xóa file Cache\index.cache để game nhận bài mới. File ssc đã để sẵn các mục gắn ảnh bìa, ảnh nền và video nền để bạn tự thêm nếu muốn.
 
 ## Giải thích các mục trên giao diện
 
-| Mục | Mặc định | Công dụng |
-| :--- | :--- | :--- |
-| Beat Sync (Bắt Beat) | DDC Neural Beat-Sync | Khuyên giữ mặc định. Nghe trực tiếp phổ nhạc để đặt nốt khớp tiếng trống/vocal, giữ rõ khoảng nghỉ và độ nổ của đoạn Drop. Chế độ phụ Andamiro Pattern ghép theo khối mẫu cổ điển. |
-| Mode (Chế độ) | Pump-Single (S8–S23) | Chọn nhảy đơn 5 nút (S8–S23) hoặc Co-op x2 10 nút cho 2 người (Cấp 1 ~S9 đến Cấp 5 ~S18/người). |
-| Style (Phong cách) | Auto (From Audio) | Tự nhận diện nhạc Chill / K-Pop Vocal / EDM Hardcore. Chỉ đổi tay nếu muốn ép cảm giác bài nhẹ hơn hoặc sung hơn. |
-| Drop Skills (Skill Drop) | Không tích = [MIX] | Chọn kỹ năng bung riêng ở đoạn Drop (phần mở bài và Verse luôn giữ đều để làm nóng chân). Có thể tích kết hợp nhiều ô cùng lúc:<br>- Run & Stair: Luồng chạy tam giác/vòng cung mượt qua nút tâm.<br>- Drill & Jack: Chuỗi drill dồn nhịp 6–8 nốt và mini-jack dứt khoát.<br>- Bracket & Jump: Kẹp 2 nút 1 chân qua tâm và Jump đa dạng.<br>- Longnote: Giữ cây Hold dài kết hợp dậm chân còn lại và chuỗi Hold nối đuôi.<br>- Twist: Vắt chéo chân, xoay hông M-run và lướt chéo liên hoàn qua tâm. |
-| Gimmick | Standard Andamiro | Hiệu ứng tốc độ/ẩn hiện nhẹ kiểu máy arcade. Chọn Off nếu muốn chơi chart thuần không hiệu ứng. |
-| Beat Bounce (Nảy theo Beat) | Tắt | Tùy chọn riêng: khi tích vào sẽ tắt Gimmick thường và chỉ dùng hiệu ứng nảy nhẹ màn hình theo tiếng Kick/Bass (giữ nguyên sync 0ms). |
-| AI Director | Tắt | Không bắt buộc. App chạy 100% offline mà không cần API Key. |
+- Auto BPM: mặc định bật, tự đo nhịp chuẩn của bài nhạc kể cả nhạc có giọng hát. Tắt đi nếu bạn muốn tự gõ BPM theo ý muốn.
+- Multi-BPM: mặc định tắt, chỉ bật khi bài nhạc thật sự có đoạn đổi tốc độ nhịp giữa bài.
+- Auto Offset: mặc định bật, tự căn khớp nốt sát tiếng trống đầu bài.
+- Intro Beats: mặc định 16 nhịp và có hiện sẵn số giây tương ứng bên cạnh để dễ canh. Với các bài vào lời hát sớm, tool tự động rải nốt ngay khi ca sĩ bắt đầu hát mà không chờ hết đoạn intro.
+- Mode: chọn nhảy đơn Pump-Single từ S8 đến S23 hoặc Co-op x2 cho 2 người chơi với 5 cấp độ từ dễ đến khó.
+- Style: mặc định tự nhận diện theo nhạc. Nếu muốn chart dày nốt và căng hơn, chọn tay sang EDM.
+- Beat Sync: mặc định là DDC Neural Beat-Sync, nghe trực tiếp nhạc để rải nốt khớp tiếng trống và giọng hát, khuyên giữ nguyên. Chế độ phụ là Andamiro Pattern, rải nốt theo khuôn mẫu cổ điển.
+- Gimmick: mặc định là Standard Andamiro với hiệu ứng tốc độ và ẩn hiện nhẹ kiểu máy arcade. Chọn Off nếu muốn chơi chart thuần không hiệu ứng.
+- Beat Bounce: mặc định tắt. Khi bật sẽ tắt gimmick thường và chỉ nảy nhẹ màn hình theo tiếng bass, không bị lệch nhịp nhạc.
+- Speed Shift: mặc định tắt. Khi bật sẽ thêm các đoạn chạy chậm hoặc tăng tốc ngắn theo đoạn nhạc nhẹ và nhạc cao trào.
+- Marathon: mặc định tắt, chỉ dùng khi chọn chế độ Andamiro Single. Chart sẽ chạy liên tục xuyên bài và đổi sang giữ cây dài kết hợp đi chân ở các đoạn nghỉ.
+- Drop Skills: chọn kỹ năng chính muốn bung ra ở các đoạn Drop, nếu để trống tất cả thì tool tự trộn đều. Có thể tích kết hợp nhiều ô gồm Run & Stair để chạy luồng tam giác mượt, Drill & Jack để dồn nhịp và jack dứt khoát, Bracket & Jump để kẹp 2 nút 1 chân và nhảy đôi, Longnote để giữ cây dài kết hợp dậm chân còn lại, và Twist để vắt chéo chân xoay người. Với các bài từ S16 trở lên, những đoạn bass dồn mạnh sẽ tự có thêm nốt dậm 3 nút chụm chân.
+- AI Director: không bắt buộc, cứ để tắt vì tool đã chạy đầy đủ hoàn toàn offline.
 
----
 Dev by GreatMan

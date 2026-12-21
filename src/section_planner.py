@@ -236,6 +236,10 @@ class SectionPlanner:
                 m_i = 4 * p + k
                 if m_i > last_active_m:
                     roles.append("REST")
+                elif role == "BREAKDOWN" and drives[m_i] >= 0.68 and rms_vals[m_i] >= 0.54:
+                    # Khuôn bùng nổ trở lại ngay sau 1 khuôn ngắt tiếng (vd M76 im -> M78-M79 đập bass mạnh):
+                    # KHÔNG để khuôn im trước kéo tụt khuôn dập mạnh xuống BREAKDOWN!
+                    roles.append("CLIMAX" if (m_i >= int(total_measures * 0.42)) else "RAMP")
                 else:
                     # Câu drop đầu tiên sau Verse/Warmup có 1 khuôn RAMP dẫn vào;
                     # nhưng giữa 2 câu CLIMAX nối tiếp nhau hoặc trên bài Boss Stamina thì KHÔNG cắt gãy mạch về RAMP!
