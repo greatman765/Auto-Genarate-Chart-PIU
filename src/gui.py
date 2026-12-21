@@ -101,7 +101,7 @@ class PumpChartGenGUI:
                 "EDM / Hardcore",
             ],
             "lbl_skill_focus": "Drop Skills:",
-            "skill_chk_labels": ["Run & Stair", "Drill & Jack", "Bracket & Jump", "Longnote"],
+            "skill_chk_labels": ["Run & Stair", "Drill & Jack", "Bracket & Jump", "Longnote", "Twist"],
             "lbl_diff_single": "Difficulty:",
             "lbl_diff_coop": "Co-op Tier:",
             "single_diffs": [
@@ -181,7 +181,7 @@ class PumpChartGenGUI:
                 "EDM / Hardcore",
             ],
             "lbl_skill_focus": "Skill Drop:",
-            "skill_chk_labels": ["Run & Stair", "Drill & Jack", "Bracket & Jump", "Longnote"],
+            "skill_chk_labels": ["Run & Stair", "Drill & Jack", "Bracket & Jump", "Longnote", "Twist"],
             "lbl_diff_single": "Độ Khó:",
             "lbl_diff_coop": "Độ Khó Co-op:",
             "single_diffs": [
@@ -464,7 +464,7 @@ class PumpChartGenGUI:
         for sk_key, sk_lbl in zip(SkillFocus.SELECTABLE, self._t("skill_chk_labels")):
             v = tk.BooleanVar(value=False)
             cb = ttk.Checkbutton(r_cfg_sk, text=sk_lbl, variable=v, command=self._update_skill_badge)
-            cb.pack(side="left", padx=(4, 10))
+            cb.pack(side="left", padx=(3, 7))
             self.skill_vars[sk_key] = v
             self.skill_checkbuttons.append(cb)
         self.lbl_skill_active = ttk.Label(r_cfg_sk, text="[MIX]", font=("Segoe UI", 8, "bold"), foreground="#2563eb")
@@ -1095,6 +1095,20 @@ class PumpChartGenGUI:
             chart_mode = str(getattr(config, "chart_mode", "single") or "single").lower().strip()
             selected_meter = int(str(config.difficulty).split()[0].upper().replace("S", ""))
 
+            # Tự động nhận diện đoạn ca sĩ cất lời sớm trong phần Intro:
+            # - Nhạc Instrumental / beat dạo đầu -> giữ nguyên Intro Beats mặc định (16 beat như cũ).
+            # - Nhạc có lời mà ca sĩ hát sớm hơn mốc Intro -> tự động bắt đầu rải nốt ngay tại khuôn cất lời!
+            effective_intro_beats, early_vocal_m = AudioAnalyzer.detect_early_vocal_start_beat(
+                config.audio_path, timing_map, config.intro_skip_beats
+            )
+            if early_vocal_m is not None and effective_intro_beats < float(config.intro_skip_beats):
+                t_voc = timing_map.beat_to_time(effective_intro_beats)
+                self.msg_queue.put((
+                    "log",
+                    f"[VOCAL INTRO] Phát hiện ca sĩ cất lời sớm tại M{early_vocal_m:02d} "
+                    f"(Beat {effective_intro_beats:.0f}, {t_voc:.1f}s) -> tự động rải nốt ngay theo lời hát!"
+                ))
+
             # Tính Rhythmic Drive + Ngữ cảnh âm nhạc HPSS (Vocal/Harmonic vs Trống, Pitch Contour) cho từng measure
             raw_drives = []
             measure_rms = []
@@ -1390,10 +1404,10 @@ class PumpChartGenGUI:
                             audio_path=config.audio_path,
                             timing_map=timing_map,
                             total_measures=total_measures,
-                            intro_skip_beats=config.intro_skip_beats,
+                            intro_skip_beats=effective_intro_beats,
                         )
                         neural_slow_bars = []
-                        for m_i in range(max(2, int(config.intro_skip_beats // 4.0)), max(0, total_measures - 2)):
+                        for m_i in range(max(2, int(effective_intro_beats // 4.0)), max(0, total_measures - 2)):
                             if ddc_slow_mask[m_i] and measure_roles[m_i] not in ("REST", "ENDING"):
                                 measure_roles[m_i] = "BREAKDOWN"
                                 neural_slow_bars.append(m_i)
@@ -1422,7 +1436,7 @@ class PumpChartGenGUI:
                 dip_d_ratio = 0.78 if want_ddc else 0.64
                 dip_d_ceil = 0.68 if want_ddc else 0.54
                 dip_r_ratio = 0.80 if want_ddc else 0.66
-                for m_i in range(max(2, int(config.intro_skip_beats // 4.0)), max(0, total_measures - 3)):
+                for m_i in range(max(2, int(effective_intro_beats // 4.0)), max(0, total_measures - 3)):
                     if measure_roles[m_i] not in ("CLIMAX", "RAMP", "WARMUP"):
                         continue
                     lo_i, hi_i = max(0, m_i - 4), min(total_measures, m_i + 5)
@@ -1691,7 +1705,7 @@ class PumpChartGenGUI:
                         audio_path=config.audio_path,
                         timing_map=timing_map,
                         total_measures=total_measures,
-                        intro_skip_beats=config.intro_skip_beats,
+                        intro_skip_beats=effective_intro_beats,
                         last_active_measure=last_active_measure,
                         selected_meter=selected_meter,
                         measure_roles=measure_roles,
@@ -1706,6 +1720,7 @@ class PumpChartGenGUI:
                         is_stamina_song=is_stamina_song,
                         skill_focus=skill_focus_key,
                         repeat_pair_measures=repeat_pair_measures,
+                        measure_musical_ctx=measure_musical_ctx,
                         log_fn=lambda s: self.msg_queue.put(("log", s)),
                         progress_cb=lambda p: self.msg_queue.put(("progress", p)),
                     )
@@ -1734,7 +1749,7 @@ class PumpChartGenGUI:
             calm_owner: Dict[int, int] = {}
             hybrid_span_mirror: Dict[int, bool] = {}
             if not ddc_used:
-                intro_bar_idx = max(0, int(config.intro_skip_beats // 4.0))
+                intro_bar_idx = max(0, int(effective_intro_beats // 4.0))
                 calm_measures_set = set()
                 for m_c in range(intro_bar_idx, min(total_measures, last_active_measure + 1)):
                     if m_c in ai_measure_directives:
@@ -1762,7 +1777,7 @@ class PumpChartGenGUI:
                             audio_path=config.audio_path,
                             timing_map=timing_map,
                             total_measures=total_measures,
-                            intro_skip_beats=config.intro_skip_beats,
+                            intro_skip_beats=effective_intro_beats,
                             last_active_measure=last_active_measure,
                             selected_meter=selected_meter,
                             measure_roles=measure_roles,
@@ -1774,6 +1789,7 @@ class PumpChartGenGUI:
                             calm_measures=calm_measures_set,
                             marathon_hold_walk=andamiro_marathon_on,
                             strict_no_crossover=config.strict_no_crossover,
+                            measure_musical_ctx=measure_musical_ctx,
                         )
                         for s_m, (e_m, _) in hybrid_spans.items():
                             for mm_h in range(s_m, e_m + 1):
@@ -1853,7 +1869,7 @@ class PumpChartGenGUI:
                             ml_slice = ml_grid_probs[m * 16:(m + 1) * 16]
 
                         if m in ai_measure_directives:
-                            if m * 4.0 < config.intro_skip_beats:
+                            if m * 4.0 < effective_intro_beats:
                                 continue
                             plan = GeminiChartDirector.directive_to_measure_plan(
                                 directive=ai_measure_directives[m],
@@ -1878,7 +1894,7 @@ class PumpChartGenGUI:
                             plan = SectionPlanner.plan_measure_pacing(
                                 measure_idx=m,
                                 total_measures=total_measures,
-                                intro_skip_beats=config.intro_skip_beats,
+                                intro_skip_beats=effective_intro_beats,
                                 selected_meter=selected_meter,
                                 drive=measure_drives[m],
                                 rms_val=measure_rms[m],
@@ -1893,7 +1909,7 @@ class PumpChartGenGUI:
                             )
 
                         phrase_plans[m] = plan
-                        if m_start_beat < config.intro_skip_beats:
+                        if m_start_beat < effective_intro_beats:
                             consec_16th_notes = 0
                             continue
                         if m > last_active_measure or not plan.slots:
@@ -2329,6 +2345,23 @@ class PumpChartGenGUI:
                                 elif (m % 4) == 2:
                                     plan.slots = [("HOLD_WALK", 2.0), ("1/16" if selected_meter >= 18 else "1/8", 2.0)] if selected_meter >= 13 else [("HOLD_RECOVERY", 2.0), ("1/8", 2.0)]
                                     plan.choreography_style = "HOLD_STREAM"
+                            elif cur_drop_sk == SkillFocus.TWIST:
+                                plan.categories = list(SKILL_FOCUS_PROFILES[SkillFocus.TWIST]["preferred_cats_climax"])
+                                if has_ln_combo and (m % 4 == 2) and selected_meter >= 13:
+                                    plan.categories = ["HoldStreams", "Holds"] + plan.categories
+                                    plan.slots = [("HOLD_WALK", 2.0), ("1/16" if selected_meter >= 18 else "1/8", 2.0)]
+                                    plan.choreography_style = "HOLD_STREAM"
+                                elif has_brk_combo and (m % 4 == 0) and selected_meter >= 16:
+                                    plan.categories = ["Brackets"] + plan.categories
+                                    plan.slots = [("bracket", 2.0), ("1/16" if selected_meter >= 16 else "1/8", 2.0)]
+                                    plan.choreography_style = "CRUX_PEAK"
+                                else:
+                                    plan.choreography_style = "TECH_TWIST"
+                                    rep_tw_g = "1/16" if selected_meter >= 16 else "1/8"
+                                    plan.slots = [
+                                        ("1/16" if g == "bracket" else (rep_tw_g if g in ("cadence_jump", "HOLD_STREAM", "HOLD_WALK") else g), d)
+                                        for g, d in plan.slots
+                                    ]
 
                         cursor = max(m_start_beat, global_cursor)
                         for pref_grid, slot_dur in plan.slots:

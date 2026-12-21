@@ -164,7 +164,7 @@ class SectionPlanner:
 
             # ĐƯỜNG CONG TIẾN TRÌNH: Lúc đầu khởi động êm (WARMUP), giữa bài tăng tốc (RAMP), đúng điệp khúc/drop bùng nổ (CLIMAX)
             if p == 0:
-                role = "REST" if drive < 0.18 else "WARMUP"
+                role = "REST" if (drive < 0.14 and p_rms[0] < 0.15) else "WARMUP"
             elif (n_phrases - p) <= 1 or (p == n_phrases - 1 and p_rms[p] < 0.20):
                 role = "ENDING"
             elif progress < (0.16 if is_stamina_song else 0.22):

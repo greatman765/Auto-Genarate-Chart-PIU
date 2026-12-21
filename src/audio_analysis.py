@@ -24,6 +24,7 @@ class AudioFeatures:
     hop_length: int = 512
     sr: int = 22050
     detected_bpms: Optional[List[Tuple[float, float]]] = None  # Danh sách [(beat, bpm), ...] khi bật tùy chọn Multi-BPM
+    perc_onset_activation: Optional[np.ndarray] = None  # Đường Onset sạch giọng hát (từ nhánh HPSS Percussive)
 
     @property
     def onset_profile(self) -> np.ndarray:
@@ -151,41 +152,94 @@ class AudioAnalyzer:
         self,
         y: np.ndarray,
         audio_path: str,
-        target_bpm: Optional[float] = None
+        target_bpm: Optional[float] = None,
+        y_perc: Optional[np.ndarray] = None,
     ) -> Tuple[float, float]:
         """
         Dò chính xác BPM (độ phân giải 0.005 BPM qua Complex Phasor Resonance toàn bài)
-        và khóa pha Offset theo kỹ thuật hợp nhất đa dải FFT (1024/2048/4096) từ DDC.
+        và khóa pha Offset theo kỹ thuật hợp nhất đa dải FFT + tách trống HPSS (chống giọng hát kéo lệch nhịp).
         """
         fine_hop = 256
-        onset_env, ddc_kick_flux, fr = self.extract_ddc_multiscale_mel(y, hop_length=fine_hop)
+        onset_full, kick_full, fr = self.extract_ddc_multiscale_mel(y, hop_length=fine_hop)
+
+        # Khi bài có tiếng trống thật (perc_share >= 0.18), ưu tiên nhánh HPSS Percussive (y_perc)
+        # để triệt tiêu nhiễu phụ âm / hát lơi nhịp của giọng ca sĩ khi khóa BPM & Offset!
+        use_perc = False
+        if y_perc is not None and len(y_perc) > 0:
+            full_rms_g = float(np.sqrt(np.mean(y ** 2))) + 1e-8
+            perc_rms_g = float(np.sqrt(np.mean(y_perc ** 2)))
+            if (perc_rms_g / full_rms_g) >= 0.18:
+                use_perc = True
+
+        if use_perc and y_perc is not None:
+            onset_perc, kick_perc, _ = self.extract_ddc_multiscale_mel(y_perc, hop_length=fine_hop)
+            n_min = min(len(onset_full), len(onset_perc))
+            onset_env = 0.72 * onset_perc[:n_min] + 0.28 * onset_full[:n_min]
+            onset_env = onset_env / (float(np.max(onset_env)) + 1e-8)
+            ddc_kick_flux = 0.72 * kick_perc[:n_min] + 0.28 * kick_full[:n_min]
+            ddc_kick_flux = ddc_kick_flux / (float(np.max(ddc_kick_flux)) + 1e-8)
+            y_for_transient = y_perc
+        else:
+            onset_env = onset_full
+            ddc_kick_flux = kick_full
+            y_for_transient = y
 
         if target_bpm is not None and target_bpm > 0.0:
             det_bpm = float(target_bpm)
         else:
-            pks = np.where((onset_env == maximum_filter1d(onset_env, size=9)) & (onset_env > 0.12))[0]
+            pks = np.where((onset_env == maximum_filter1d(onset_env, size=9)) & (onset_env > 0.10))[0]
             if len(pks) < 8:
                 det_bpm = 160.0
             else:
                 ts = pks / fr
                 ws = onset_env[pks]
+                k_pks = np.where((ddc_kick_flux == maximum_filter1d(ddc_kick_flux, size=9)) & (ddc_kick_flux > 0.12))[0]
+                kts = k_pks / fr
+                kws = ddc_kick_flux[k_pks]
+
+                def _phasor_parts(bpm_arr: np.ndarray, t_a: np.ndarray, w_a: np.ndarray):
+                    tm_mat = np.outer(bpm_arr / 60.0, t_a) * (2.0 * np.pi)
+                    p05 = np.abs(np.dot(np.exp(-0.5j * tm_mat), w_a))
+                    p1 = np.abs(np.dot(np.exp(-1.0j * tm_mat), w_a))
+                    p2 = np.abs(np.dot(np.exp(-2.0j * tm_mat), w_a))
+                    return p05, p1, p2
 
                 def _phasor_score(bpm_arr: np.ndarray) -> np.ndarray:
-                    tm_mat = np.outer(bpm_arr / 60.0, ts) * (2.0 * np.pi)
-                    p05 = np.abs(np.dot(np.exp(-0.5j * tm_mat), ws))
-                    p1 = np.abs(np.dot(np.exp(-1.0j * tm_mat), ws))
-                    p2 = np.abs(np.dot(np.exp(-2.0j * tm_mat), ws))
-                    prior = np.where((bpm_arr >= 122.0) & (bpm_arr <= 208.0), 1.12, 1.0)
+                    p05, p1, p2 = _phasor_parts(bpm_arr, ts, ws)
+                    # Dải ưu tiên tự nhiên 102-205 BPM (không phạt nhạc Pop/K-Pop 105-121 BPM dẫn tới nhân đôi 2x!)
+                    prior = np.where((bpm_arr >= 102.0) & (bpm_arr <= 205.0), 1.10, 1.0)
                     return (0.35 * p05 + p1 + 0.50 * p2) * prior
 
-                coarse_bpms = np.arange(95.0, 240.0, 0.05)
+                coarse_bpms = np.arange(80.0, 240.0, 0.05)
                 c_scores = _phasor_score(coarse_bpms)
                 b0 = float(coarse_bpms[int(np.argmax(c_scores))])
 
-                # Khử bội số 3/2 (ví dụ 232.5 BPM thực chất là nhịp 155.0 BPM)
+                # 1) Khử nhân đôi 2x giả (vd Pop/Vocal 110-114 BPM bị nhân đôi thành 220-228 BPM):
+                # Nhạc Hardcore 199-222 BPM thật có Kick đều mọi phách -> tỷ lệ phasor nửa nhịp kp1_half/kp1_full ~0.30.
+                # Nhạc Pop 110-114 BPM bị nhân đôi chỉ có Kick mạnh ở phách chẵn -> kp1_half/kp1_full >= 0.55!
+                if b0 >= 190.0 and (b0 * 0.5) >= 92.0 and len(kts) >= 8:
+                    p1_full = float(_phasor_parts(np.array([b0]), ts, ws)[1][0])
+                    p1_half = float(_phasor_parts(np.array([b0 * 0.5]), ts, ws)[1][0])
+                    kp1_full = float(_phasor_parts(np.array([b0]), kts, kws)[1][0])
+                    kp1_half = float(_phasor_parts(np.array([b0 * 0.5]), kts, kws)[1][0])
+                    if (
+                        p1_full > 1e-6
+                        and kp1_full > 1e-6
+                        and (kp1_half / kp1_full) >= 0.48
+                        and (p1_half / p1_full) >= 0.48
+                    ):
+                        b0 = b0 * 0.5
+
+                # 2) Khử bội số 3/2 (vd 232.5 BPM thực chất là 155.0 BPM, hoặc bài chậm 88 BPM bị bắt nhầm 132 BPM)
                 if b0 > 205.0 and (b0 / 1.5) >= 120.0:
                     sub_b = b0 / 1.5
                     if float(_phasor_score(np.array([sub_b]))[0]) >= 0.72 * float(np.max(c_scores)):
+                        b0 = sub_b
+                elif 125.0 <= b0 <= 205.0 and (b0 / 1.5) >= 80.0:
+                    sub_b = b0 / 1.5
+                    p1_cur = float(_phasor_parts(np.array([b0]), ts, ws)[1][0])
+                    p1_sub = float(_phasor_parts(np.array([sub_b]), ts, ws)[1][0])
+                    if p1_cur > 1e-6 and p1_sub >= 1.15 * p1_cur:
                         b0 = sub_b
 
                 fine_bpms = np.arange(b0 - 0.25, b0 + 0.25, 0.005)
@@ -194,40 +248,53 @@ class AudioAnalyzer:
                 snapped = round(exact_bpm * 2.0) / 2.0
                 det_bpm = snapped if abs(exact_bpm - snapped) < 0.08 else round(exact_bpm, 2)
 
-        # Khóa pha Offset DDC: Quét xung Kick đa dải tần với lưới quét siêu mịn 0.5ms (0.0005s)
+        # Khóa pha Offset toàn bài (KHÔNG giảm trọng số về sau bằng exp(-0.012*k) để intro hát êm
+        # không bao giờ kéo lệch pha khỏi tiếng Kick thật trong điệp khúc/verse!):
+        # Hợp nhất Kick Flux sạch trống với Onset Strength cửa sổ ngắn (n_fft=1024) để khử độ trễ sớm -25ms của n_fft=4096.
         beat_dur = 60.0 / det_bpm
         dur_sec = float(len(y)) / float(self.sr)
+        try:
+            o_str_fast = librosa.onset.onset_strength(
+                y=y_for_transient, sr=self.sr, n_fft=1024, hop_length=fine_hop
+            )
+            o_str_fast = o_str_fast / (float(np.max(o_str_fast)) + 1e-8)
+            n_comb = min(len(ddc_kick_flux), len(o_str_fast))
+            offset_env = 0.55 * ddc_kick_flux[:n_comb] + 0.45 * o_str_fast[:n_comb]
+        except Exception:
+            o_str_fast = None
+            offset_env = ddc_kick_flux
+            n_comb = len(offset_env)
+
         best_shift = 0.0
         max_sc = -1.0
-
-        num_shifts = max(100, int(beat_dur / 0.0005))
+        num_shifts = max(200, int(beat_dur / 0.0005))
         shifts = np.linspace(0.0, beat_dur, num=num_shifts, endpoint=False)
         for shift in shifts:
             n_b = int((dur_sec - shift) / beat_dur)
             if n_b <= 0:
                 continue
             idx = np.round((np.arange(n_b) * beat_dur + shift) * fr).astype(int)
-            idx = idx[(idx >= 0) & (idx < len(ddc_kick_flux))]
-            # Trọng số ưu tiên phần mở đầu bài hát (xác lập nhịp phách ban đầu)
-            weights = np.exp(-0.012 * np.arange(len(idx)))
-            sc = float(np.sum(ddc_kick_flux[idx] * weights))
+            idx = idx[(idx >= 0) & (idx < n_comb)]
+            sc = float(np.sum(offset_env[idx]))
             if sc > max_sc:
                 max_sc = sc
                 best_shift = float(shift)
 
-        # Tầng 2 (Transient Phase Lock): Tinh chỉnh mịn bằng đỉnh Onset đã backtrack về đúng sườn tấn công thực tế!
-        # Loại bỏ hoàn toàn lỗi lệch +38ms trước đây (librosa melspectrogram mặc định center=True không cần trừ lag -0.038s).
+        # Tầng 2 (Percussive Peak Lock): Tinh chỉnh mịn bằng ĐỈNH transient thật của nhánh trống (backtrack=False!)
+        # Tránh backtrack=True kéo lùi về đáy im lặng trước nốt (-22ms) và tránh giọng hát làm lệch pha!
         try:
-            o_env = librosa.onset.onset_strength(y=y, sr=self.sr, hop_length=fine_hop)
+            if o_str_fast is None:
+                o_str_fast = librosa.onset.onset_strength(
+                    y=y_for_transient, sr=self.sr, n_fft=1024, hop_length=fine_hop
+                )
             o_frames = librosa.onset.onset_detect(
-                onset_envelope=o_env, sr=self.sr, hop_length=fine_hop, backtrack=True
+                onset_envelope=o_str_fast, sr=self.sr, hop_length=fine_hop, backtrack=False
             )
             if len(o_frames) >= 16:
                 o_times = librosa.frames_to_time(o_frames, sr=self.sr, hop_length=fine_hop)
-                o_strengths = o_env[o_frames]
-                strong_mask = o_strengths >= float(np.percentile(o_strengths, 50))
+                o_strengths = o_str_fast[o_frames]
+                strong_mask = o_strengths >= float(np.percentile(o_strengths, 55))
                 strong_times = o_times[strong_mask]
-                # Tính độ lệch có dấu (onset_time - nearest_beat_time) quanh best_shift
                 residuals = []
                 max_win = min(0.045, beat_dur * 0.22)
                 for ot in strong_times:
@@ -238,8 +305,7 @@ class AudioAnalyzer:
                         residuals.append(diff)
                 if len(residuals) >= 12:
                     med_res = float(np.median(residuals))
-                    # Kẹp biên an toàn +/-22ms để không bao giờ nhảy sai phách, khóa chết về 0ms (+/-5ms)!
-                    best_shift += float(np.clip(med_res, -0.022, 0.022))
+                    best_shift += float(np.clip(med_res, -0.025, 0.025))
         except Exception:
             pass
 
@@ -489,9 +555,14 @@ class AudioAnalyzer:
         onset_activation, kick_flux, snare_flux, hihat_flux, _ = self.extract_ddc_multiband_fluxes(
             y, hop_length=self.hop_length
         )
+        perc_onset_activation = None
+        try:
+            perc_onset_activation, _, _ = self.extract_ddc_multiscale_mel(y_perc, hop_length=self.hop_length)
+        except Exception:
+            perc_onset_activation = None
         onset_frames = self.ddc_adaptive_peak_picking(onset_activation, window_size=7, delta=0.07)
 
-        det_bpm, best_offset = self.detect_bpm_and_offset(y, audio_path, target_bpm=target_bpm)
+        det_bpm, best_offset = self.detect_bpm_and_offset(y, audio_path, target_bpm=target_bpm, y_perc=y_perc)
         detected_bpms: Optional[List[Tuple[float, float]]] = None
         if detect_multi_bpm and target_bpm is None:
             if log_fn:
@@ -521,6 +592,7 @@ class AudioAnalyzer:
             hop_length=self.hop_length,
             sr=self.sr,
             detected_bpms=detected_bpms,
+            perc_onset_activation=perc_onset_activation,
         )
 
     @staticmethod
@@ -852,6 +924,12 @@ class AudioAnalyzer:
             return np.clip(a / max(1e-5, p98), 0.0, 1.0)
 
         act_n = _norm_arr(onset_act)
+        perc_act_raw = getattr(features, "perc_onset_activation", None)
+        has_perc_act = perc_act_raw is not None and len(perc_act_raw) > 0
+        perc_act_n = _norm_arr(perc_act_raw) if has_perc_act else act_n
+        pr_raw = getattr(features, "percussive_ratio_profile", None)
+        has_pr = pr_raw is not None and len(pr_raw) > 0
+        pr_arr = np.asarray(pr_raw, dtype=np.float32) if has_pr else None
         kick_n = _norm_arr(getattr(features, "kick_flux", None))
         snare_n = _norm_arr(getattr(features, "snare_flux", None))
         hihat_n = _norm_arr(getattr(features, "hihat_flux", None))
@@ -874,7 +952,16 @@ class AudioAnalyzer:
             f0 = max(0, f_c - half_w)
             f1 = min(n_frames, f_c + half_w + 1)
 
-            local_act = float(np.max(act_n[f0:f1]))
+            full_local_act = float(np.max(act_n[f0:f1]))
+            if has_perc_act and pr_arr is not None and f0 < len(pr_arr):
+                loc_pr = float(np.mean(pr_arr[f0:min(f1, len(pr_arr))]))
+                if loc_pr >= 0.34:
+                    # Đoạn có trống: pha mạnh xung trống HPSS để khử gai nhiễu phụ âm giọng hát!
+                    local_act = 0.58 * float(np.max(perc_act_n[f0:f1])) + 0.42 * full_local_act
+                else:
+                    local_act = full_local_act
+            else:
+                local_act = full_local_act
             has_peak = float(np.max(peak_mask[f0:f1]))
             # DDC onset peak score: vừa sắc nét ở đỉnh onset_frames vừa giữ độ nhạy với transient phụ
             onset_sc = min(1.0, 0.65 * local_act + 0.35 * has_peak)
@@ -896,3 +983,116 @@ class AudioAnalyzer:
             grid[tk, 3] = sustain_sc
 
         return grid
+
+    @staticmethod
+    def detect_early_vocal_start_beat(
+        audio_path: str,
+        timing_map,
+        intro_skip_beats: float,
+        sr: int = 22050,
+        hop_length: int = 512,
+    ) -> Tuple[float, Optional[int]]:
+        """
+        Tự động phát hiện giọng ca sĩ cất lời sớm trong đoạn Intro (từ khuôn M1 = Beat 4 trở đi,
+        trước mốc `intro_skip_beats` mặc định 16 beat):
+        - Nhạc Instrumental / chỉ beat / synth dạo đầu -> giữ nguyên `intro_skip_beats` (16 beat như cũ).
+        - Nhạc có lời mà ca sĩ cất giọng sớm (vd Beat 4 hoặc Beat 8) -> tự động kéo mốc bắt đầu rải nốt
+          lên đúng khuôn ca sĩ cất lời để không phải đứng nhìn màn hình trống khi nhạc & lời đã hát!
+        Dùng kỹ thuật tách giọng trung tâm Stereo (Mid - 0.9*Side) kết hợp HPSS Harmonic dải 300–3200Hz
+        và độ biến thiên âm tiết giọng hát (syllable modulation).
+        Trả về `(effective_intro_beats, vocal_start_measure_or_None)`.
+        """
+        base_intro = float(intro_skip_beats)
+        max_scan_m = int(base_intro // 4.0)
+        if base_intro <= 4.0 or max_scan_m <= 1 or not audio_path:
+            return base_intro, None
+
+        try:
+            # Chỉ giải mã đúng đoạn đầu bài (~intro + 2 khuôn dự phòng) -> chạy siêu nhanh (~0.3s)
+            scan_end_sec = float(timing_map.beat_to_time((max_scan_m + 3) * 4.0))
+            scan_dur = max(8.0, min(32.0, scan_end_sec + 2.0))
+            y_st, _ = librosa.load(audio_path, sr=sr, mono=False, duration=scan_dur)
+            if y_st is None or y_st.size < sr:
+                return base_intro, None
+
+            is_stereo = False
+            if y_st.ndim == 2 and y_st.shape[0] >= 2:
+                y_mono = 0.5 * (y_st[0] + y_st[1])
+                y_side = 0.5 * (y_st[0] - y_st[1])
+                mono_rms = float(np.sqrt(np.mean(y_mono ** 2))) + 1e-8
+                side_rms = float(np.sqrt(np.mean(y_side ** 2)))
+                is_stereo = (side_rms / mono_rms) > 0.02
+            else:
+                y_mono = y_st if y_st.ndim == 1 else y_st[0]
+                y_side = np.zeros_like(y_mono)
+
+            S_mid = np.abs(librosa.stft(y_mono, n_fft=2048, hop_length=hop_length))
+            y_harm, _ = librosa.effects.hpss(y_mono)
+            S_h = np.abs(librosa.stft(y_harm, n_fft=2048, hop_length=hop_length))
+            freqs = librosa.fft_frequencies(sr=sr, n_fft=2048)
+            voc_mask = (freqs >= 300.0) & (freqs <= 3200.0)
+            n_f = min(S_mid.shape[1], S_h.shape[1])
+            if n_f < 8:
+                return base_intro, None
+
+            if is_stereo:
+                S_side = np.abs(librosa.stft(y_side, n_fft=2048, hop_length=hop_length))
+                n_f = min(n_f, S_side.shape[1])
+                S_center = np.maximum(0.0, S_mid[:, :n_f] - 0.90 * S_side[:, :n_f])
+                S_vh = np.minimum(S_center, S_h[:, :n_f])
+                e_voc = np.sqrt(np.mean(S_vh[voc_mask, :] ** 2, axis=0))
+                e_side_voc = np.sqrt(np.mean(S_side[voc_mask, :n_f] ** 2, axis=0)) + 1e-6
+                center_dom = e_voc / (e_voc + e_side_voc)
+            else:
+                S_vh = S_h[:, :n_f]
+                e_voc = np.sqrt(np.mean(S_vh[voc_mask, :] ** 2, axis=0))
+                e_tot = np.sqrt(np.mean(S_mid[:, :n_f] ** 2, axis=0)) + 1e-6
+                center_dom = e_voc / e_tot
+
+            p95 = float(np.percentile(e_voc, 95)) + 1e-6
+            if p95 < 1e-4:
+                return base_intro, None
+            e_voc_norm = e_voc / p95
+            log_v = np.log1p(20.0 * e_voc)
+            fr = float(sr) / float(hop_length)
+
+            # Tính đặc trưng giọng hát cho từng khuôn từ M0 đến max_scan_m
+            bar_stats: List[Tuple[float, float, float, float]] = []  # (v, c, mod, flat)
+            for m in range(max_scan_m + 1):
+                t0 = float(timing_map.beat_to_time(m * 4.0))
+                t1 = float(timing_map.beat_to_time((m + 1) * 4.0))
+                f0 = max(0, min(int(t0 * fr), n_f - 1))
+                f1 = max(f0 + 1, min(int(t1 * fr), n_f))
+                if f1 <= f0 + 2:
+                    bar_stats.append((0.0, 0.0, 0.0, 1.0))
+                    continue
+                vm = float(np.mean(e_voc_norm[f0:f1]))
+                cd = float(np.mean(center_dom[f0:f1]))
+                mod = float(np.std(log_v[f0:f1]))
+                vb = S_vh[voc_mask, f0:f1] + 1e-8
+                flat = float(np.mean(np.exp(np.mean(np.log(vb), axis=0)) / np.mean(vb, axis=0)))
+                bar_stats.append((vm, cd, mod, flat))
+
+            def _is_vocal_bar(idx_m: int, strict_confirm: bool = False) -> bool:
+                if idx_m < 0 or idx_m >= len(bar_stats):
+                    return False
+                vm, cd, mod, flat = bar_stats[idx_m]
+                if is_stereo:
+                    if strict_confirm:
+                        return vm >= 0.25 and cd >= 0.46 and mod >= 0.65
+                    return vm >= 0.18 and cd >= 0.46 and mod >= 0.65
+                # Fallback cho file Mono (không tách được Mid/Side): yêu cầu biến thiên âm tiết giọng hát rõ hơn
+                return vm >= 0.30 and cd >= 0.55 and mod >= 0.95 and flat <= 0.25
+
+            # Quét từ M1 (Beat 4 — luôn giữ tối thiểu 1 khuôn ~1.5-2s để nốt đầu tiên trôi lên mượt mà)
+            for m in range(1, max_scan_m):
+                if _is_vocal_bar(m, strict_confirm=False):
+                    vm, cd, mod, _ = bar_stats[m]
+                    strong_self = is_stereo and (vm >= 0.35 and cd >= 0.50 and mod >= 0.80)
+                    confirmed_next = _is_vocal_bar(m + 1, strict_confirm=True)
+                    if strong_self or confirmed_next:
+                        return float(m * 4.0), m
+
+            return base_intro, None
+        except Exception:
+            return base_intro, None

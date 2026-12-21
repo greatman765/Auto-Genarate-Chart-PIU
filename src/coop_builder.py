@@ -998,6 +998,14 @@ class CoopX2Builder:
                         p2_r[p2_ln] = "3"
                         active_p2_lanes.discard(p2_ln)
 
+            # Bảo hiểm Co-op x2: nếu single_event_map có hàng 3 nút chụm chân (01101/10110/11100/00111 ở S16+),
+            # tự rút gọn về Jump 2 chân sạch (bỏ nút tâm 2) để 2 người nhảy Co-op không bị dính 3 nút/người!
+            if row_str.count("1") >= 3 and "2" not in row_str and "3" not in row_str:
+                arr_c = list(row_str)
+                if arr_c[2] == "1":
+                    arr_c[2] = "0"
+                row_str = "".join(arr_c)
+
             for ln, ch in enumerate(row_str):
                 if ch not in ("1", "2"):
                     continue

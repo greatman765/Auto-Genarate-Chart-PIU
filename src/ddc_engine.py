@@ -181,6 +181,22 @@ def _make_phoenix_boss_templates() -> Dict[str, Tuple[List[Tuple[int, str, int]]
         [(i * 2, _row1(p), 0) for i, p in enumerate(s3_l8_lfirst + s3_r8_lfirst)],
         [(i * 2, _row1(p), 0) for i, p in enumerate(s3_l8_rfirst + s3_r8_rfirst)],
     )
+
+    # 6. Drop Triple-Bracket Slam (3 nút chụm chân 2 bên Trái <-> Phải đúng cú ĐÙNG-ĐÙNG-ĐÙNG-ĐÙNG to nhất bài, S16+):
+    #    - 01101 (↖+⏹+↘) <-> 10110 (↙+⏹+↗): chéo 2 bên trái-phải kinh điển PIU!
+    #    - 11100 (3 nút bên trái) <-> 00111 (3 nút bên phải): nghiêng 2 bên trái-phải!
+    templates["TRIPLE_SLAM_DIAG_4"] = (
+        [(0, "01101", 0), (4, "10110", 0), (8, "01101", 0), (12, "10110", 0)],
+        [(0, "10110", 0), (4, "01101", 0), (8, "10110", 0), (12, "01101", 0)],
+    )
+    templates["TRIPLE_SLAM_SIDE_4"] = (
+        [(0, "11100", 0), (4, "00111", 0), (8, "01101", 0), (12, "10110", 0)],
+        [(0, "00111", 0), (4, "11100", 0), (8, "10110", 0), (12, "01101", 0)],
+    )
+    templates["TRIPLE_SLAM_DIAG_3"] = (
+        [(0, "01101", 0), (4, "10110", 0), (8, "01101", 0)],
+        [(0, "10110", 0), (4, "01101", 0), (8, "10110", 0)],
+    )
     return templates
 
 
@@ -583,6 +599,7 @@ class DDCBeatSyncGenerator:
         slow_mask: Optional[List[bool]] = None,
         skill_focus: str = "MIX",
         audio_duration_sec: Optional[float] = None,
+        measure_musical_ctx: Optional[List[Dict[str, Any]]] = None,
     ) -> Tuple[List[int], Dict[int, float], Dict[int, float], Dict[str, Any]]:
         """
         Ánh xạ các đỉnh DDC 100 Hz lên lưới 1/16 của bài hát và chọn tập tick đặt nốt
@@ -658,19 +675,23 @@ class DDCBeatSyncGenerator:
             if rms_m >= 0.035 or bar_max_p >= 0.14 or bar_max_on >= 0.32 or (rms_m >= 0.020 and bar_max_sust >= 0.25):
                 audible_measure[m] = True
 
-        # BẢO VỆ ĐOẠN MỞ ĐẦU AMBIENT KHÔNG NHỊP (học từ The Last Rebellion 0.0s–12.2s):
-        # Nếu vài khuôn đầu bài chỉ có tiếng gió/dàn dây nền nhỏ, chưa vào tiếng trống/nhịp thật (DDC prob thấp & RMS thấp),
-        # không ép rải nốt giả lên tiếng nền trước khi bài hát thực sự bắt đầu (vẫn bảo toàn 100% mọi đoạn nhạc nhẹ giữa bài!).
+        # BẢO VỆ ĐOẠN MỞ ĐẦU IM LẶNG / AMBIENT KHÔNG NHỊP (vd tiếng gió nền đầu The Last Rebellion):
+        # Chỉ cắt khi âm lượng thực sự rất nhỏ VÀ chưa có giai điệu/giọng hát rõ -> KHÔNG bao giờ cắt nhầm đoạn ca sĩ vào hát êm!
         orig_audible_cnt = sum(1 for v in audible_measure if v)
         if orig_audible_cnt >= 16:
             aud_rms_vals = [measure_rms[m] for m in range(start_measure, end_measure) if audible_measure[m] and m < len(measure_rms)]
             med_aud_rms = float(np.median(aud_rms_vals)) if aud_rms_vals else 0.25
             trimmed_leading: List[int] = []
-            for m in range(start_measure, min(end_measure, start_measure + 11)):
+            for m in range(start_measure, min(end_measure, start_measure + 8)):
                 role_ld = measure_roles[m] if m < len(measure_roles) else "WARMUP"
                 if role_ld in ("CLIMAX", "PRE_DROP"):
                     break
                 rms_ld = measure_rms[m] if m < len(measure_rms) else 0.0
+                harm_ld = (
+                    float(measure_musical_ctx[m].get("harmonic_rms", 0.0))
+                    if (measure_musical_ctx and m < len(measure_musical_ctx))
+                    else 0.0
+                )
                 s_tk = max(intro_tick, m * 16)
                 e_tk = min(end_tick, (m + 1) * 16)
                 max_p_ld = float(np.max(tick_raw_prob[s_tk:e_tk])) if e_tk > s_tk else 0.0
@@ -679,7 +700,12 @@ class DDCBeatSyncGenerator:
                     if (ddc_tick_grid is not None and e_tk > s_tk and s_tk < len(ddc_tick_grid))
                     else 0.0
                 )
-                if max_p_ld >= 0.26 or max_on_ld >= 0.46 or rms_ld >= max(0.08, 0.46 * med_aud_rms):
+                if (
+                    max_p_ld >= 0.20
+                    or max_on_ld >= 0.36
+                    or harm_ld >= 0.22
+                    or rms_ld >= min(0.14, max(0.06, 0.28 * med_aud_rms))
+                ):
                     break
                 if audible_measure[m]:
                     trimmed_leading.append(m)
@@ -776,9 +802,31 @@ class DDCBeatSyncGenerator:
             aud_high = float(ddc_tick_grid[tk, 2]) if (ddc_tick_grid is not None and tk < len(ddc_tick_grid)) else 0.0
             aud_energy = max(aud_onset, 0.55 * aud_bass + 0.45 * aud_high)
 
+            # Khử nhiễu phụ âm giọng hát ở các đoạn giàu Vocal / ít trống (không đụng nhạc Instrumental/Drop!):
+            # Giúp đoạn ca sĩ hát êm bám chắc lưới 1/4 - 1/8 + Hold ngân, không bắn gai 1/16 lỡ cỡ theo hơi thở!
+            m_ctx = measure_musical_ctx[m] if (measure_musical_ctx and m < len(measure_musical_ctx)) else None
+            is_vocal_sust_m = bool(m_ctx.get("is_vocal_sustained", False)) if m_ctx else False
+            is_vocal_dom_m = (
+                bool(m_ctx)
+                and float(m_ctx.get("harmonic_rms", 0.0)) >= 0.25
+                and float(m_ctx.get("percussive_ratio", 0.50)) < 0.38
+            )
+            if is_sixteenth and is_vocal_sust_m and not is_drop_r:
+                if aud_bass < 0.48 and p_ddc < 0.62:
+                    continue
+
+            vocal_grid_mult = 1.0
+            if is_vocal_dom_m and not is_drop_r:
+                if is_quarter:
+                    vocal_grid_mult = 1.08
+                elif is_eighth:
+                    vocal_grid_mult = 1.04
+                elif aud_bass < 0.42 and p_ddc < 0.56:
+                    vocal_grid_mult = 0.74
+
             # Điểm cục bộ trong khuôn (dùng để luôn bắt đúng nhịp thật ở các đoạn nhạc êm/vocal, không bị đoạn Drop to át mất!)
             local_grid_bonus = 0.07 if is_quarter else (0.03 if is_eighth else 0.0)
-            local_score = 0.65 * p_ddc + 0.30 * aud_energy + (0.09 if is_peak else 0.0) + local_grid_bonus
+            local_score = (0.65 * p_ddc + 0.30 * aud_energy + (0.09 if is_peak else 0.0) + local_grid_bonus) * vocal_grid_mult
             bar_local_cands.setdefault(m, []).append((float(local_score), tk, is_peak))
 
             # Bỏ qua ô hoàn toàn không có tín hiệu DDC lẫn onset cho bảng toàn cục (nhưng vẫn giữ trong bar_local_cands)
@@ -823,7 +871,7 @@ class DDCBeatSyncGenerator:
                 grid_mult = 1.02 if is_quarter else (1.00 if is_eighth else 0.97)
 
             peak_bonus = 0.08 if is_peak else 0.0
-            score = (0.76 * p_ddc + 0.24 * aud_energy + peak_bonus) * role_mult * grid_mult
+            score = (0.76 * p_ddc + 0.24 * aud_energy + peak_bonus) * role_mult * grid_mult * vocal_grid_mult
 
             tick_score_map[tk] = float(score)
             candidates.append((score, tk, is_peak))
@@ -1209,6 +1257,7 @@ class DDCBeatSyncGenerator:
         has_drill = SkillFocus.DRILL_JACK in active_skills
         has_brk = SkillFocus.BRACKET_JUMP in active_skills
         has_ln = SkillFocus.LONGNOTE in active_skills
+        has_twist = SkillFocus.TWIST in active_skills
         # Lưu snapshot phân bố xác suất gốc trước khi chỉnh tick trong Drop -> đảm bảo phần Mở bài/Verse giống nhau 100% giữa mọi skill!
         orig_n_ticks = len(selected_ticks)
         orig_prob_vals = [tick_probs.get(tk, 0.0) for tk in selected_ticks]
@@ -1542,7 +1591,7 @@ class DDCBeatSyncGenerator:
             est_bpm_bd = _ann_bpm_at(max(0, total_m_ann // 2))
             ann_band = BPMBandPolicy.classify_band(est_bpm_bd)
 
-            if selected_meter >= 18 and timing_map is not None and selected_ticks and not (has_ln and len(active_skills) == 1):
+            if selected_meter >= 16 and timing_map is not None and selected_ticks:
                 busy_bars: Set[int] = (
                     set(rest_bars_set)
                     | set(imagination_walk_bars)
@@ -1556,6 +1605,70 @@ class DDCBeatSyncGenerator:
                 ]
 
                 scheduled_phoenix: List[Tuple[int, str, str, str]] = []  # (bm, tpl_key, pat_tag, mov_fam)
+
+                # -1) TRIPLE-BRACKET DROP SLAM (3 nút chụm chân 01101/10110 & Trái-Phải 11100/00111, S16+):
+                #     Tự động bắt đúng 1–2 khuôn đỉnh âm lượng TO NHẤT bài có 3–4 nhịp 1/4 đập bass lặp đều "ĐÙNG-ĐÙNG-ĐÙNG-ĐÙNG"!
+                if ddc_tick_grid is not None and len(ddc_tick_grid) >= total_m_ann * 16 and measure_rms:
+                    act_rms_t = [float(measure_rms[k]) for k in range(total_m_ann) if float(measure_rms[k]) >= 0.12]
+                    if act_rms_t:
+                        p78_rms = float(np.percentile(act_rms_t, 78))
+                        max_rms_t = max(act_rms_t)
+                        rms_gate_t = max(p78_rms, 0.72 * max_rms_t)
+                        slam_cands: List[Tuple[float, int, int]] = []  # (score, bm, n_hits 3|4)
+                        for bm_t in range(max(8, int(0.16 * total_m_ann)), total_m_ann - 3):
+                            if bm_t in busy_bars or measure_roles[bm_t] not in ("CLIMAX", "PRE_DROP"):
+                                continue
+                            if float(measure_rms[bm_t]) < rms_gate_t:
+                                continue
+                            w0_t = bm_t * 16
+                            if max_end_tick is not None and (w0_t + 16) >= max_end_tick:
+                                continue
+                            if any((w0_t + off) in chain_heads or (w0_t + off) in chain_walks or (w0_t + off) in hold_walk_meta for off in range(-2, 18)):
+                                continue
+                            q_punches = []
+                            for q_off in (0, 4, 8, 12):
+                                q_tk = w0_t + q_off
+                                qp = (
+                                    0.55 * float(ddc_tick_grid[q_tk, 1])
+                                    + 0.30 * float(ddc_tick_grid[q_tk, 0])
+                                    + 0.15 * float(ddc_tick_grid[q_tk, 2])
+                                )
+                                q_punches.append(qp)
+                            # Kiểm tra 4 nhịp ĐÙNG-ĐÙNG-ĐÙNG-ĐÙNG đều lực, hoặc 3 nhịp đầu đập cực mạnh rồi nhả beat 4 vào Drop!
+                            is_4hit = (min(q_punches) >= 0.38 and float(np.mean(q_punches)) >= 0.54)
+                            is_3hit = (min(q_punches[:3]) >= 0.44 and float(np.mean(q_punches[:3])) >= 0.58 and q_punches[3] < 0.38)
+                            if not (is_4hit or is_3hit):
+                                continue
+                            is_drop_entry = (measure_roles[bm_t] == "CLIMAX" and bm_t > 0 and measure_roles[bm_t - 1] != "CLIMAX")
+                            is_pre_drop_end = (bm_t + 1 < total_m_ann and measure_roles[bm_t + 1] == "CLIMAX" and measure_roles[bm_t] != "CLIMAX")
+                            n_hits_t = 4 if is_4hit else 3
+                            sc_t = (
+                                0.50 * (float(measure_rms[bm_t]) / max(1e-5, max_rms_t))
+                                + 0.50 * float(np.mean(q_punches[:n_hits_t]))
+                                + (0.14 if (is_drop_entry or is_pre_drop_end) else 0.0)
+                                + (0.04 if (bm_t % 4 == 0) else 0.0)
+                            )
+                            slam_cands.append((sc_t, bm_t, n_hits_t))
+
+                        slam_cands.sort(key=lambda x: x[0], reverse=True)
+                        picked_slams: List[Tuple[int, int]] = []
+                        for _sc_s, bm_s, nh_s in slam_cands:
+                            if all(abs(bm_s - ex_b) >= 12 for ex_b, _ in picked_slams):
+                                picked_slams.append((bm_s, nh_s))
+                            if len(picked_slams) >= 2:
+                                break
+                        picked_slams.sort(key=lambda x: x[0])
+                        for idx_sl, (bm_s, nh_s) in enumerate(picked_slams):
+                            if nh_s == 3:
+                                tpl_sl = "TRIPLE_SLAM_DIAG_3"
+                            elif idx_sl % 2 == 0:
+                                tpl_sl = "TRIPLE_SLAM_DIAG_4"
+                            else:
+                                tpl_sl = "TRIPLE_SLAM_SIDE_4"
+                            scheduled_phoenix.append((bm_s, tpl_sl, "DDC_TripleDropSlam", "BRACKET_ACCENT"))
+                            busy_bars.add(bm_s)
+
+                allow_s18_boss_motifs = (selected_meter >= 18 and not (has_ln and len(active_skills) == 1))
 
                 def _pick_climax_bars(
                     max_cnt: int,
@@ -1590,7 +1703,8 @@ class DDCBeatSyncGenerator:
                 #    Khuôn lặp 1 đi 3 nút bên Trái {0=↙, 1=↖, 2=⏹} -> Khuôn lặp 2 chuyển thẳng sang 3 nút bên Phải {2=⏹, 3=↗, 4=↘}!
                 #    Chỉ kích hoạt ở S18+ (cần kỹ thuật xoay nửa thảm không bật strict_no_crossover), 100% trong Drop (bảo toàn bất biến Mở bài/Verse)!
                 if (
-                    selected_meter >= 18
+                    allow_s18_boss_motifs
+                    and selected_meter >= 18
                     and not strict_no_crossover
                     and (is_mix or has_run or has_drill)
                 ):
@@ -1647,7 +1761,19 @@ class DDCBeatSyncGenerator:
                         picked_s3.append(bm_r)
 
                 # A) 3-Panel Bracket Drill (chọn tốc độ 1/16 hay 1/8 theo BPM CỤC BỘ của chính khuôn Drop đó!)
-                want_bd = (
+                # Khi ghép BRACKET với skill khác (vd BRACKET+TWIST, RUN+BRACKET), chỉ đặt Phoenix Bracket motif
+                # ở các câu Drop thuộc lượt BRACKET để KHÔNG lấn át luồng Twist / Run / Longnote!
+                n_sel_all = max(1, len(active_skills))
+                ordered_sk_ann = list(sf_combo["skills"])
+                brk_slot_ann = ordered_sk_ann.index(SkillFocus.BRACKET_JUMP) if SkillFocus.BRACKET_JUMP in ordered_sk_ann else -1
+
+                def _is_brk_phrase_bar(bm_chk: int) -> bool:
+                    if not has_brk or n_sel_all <= 1:
+                        return True
+                    p_o = drop_phrase_ord.get(bm_chk // 4, bm_chk // 4)
+                    return (p_o % n_sel_all) == brk_slot_ann
+
+                want_bd = allow_s18_boss_motifs and (
                     selected_meter >= 22
                     or (selected_meter == 21 and (is_mix or has_brk or has_drill))
                     or (selected_meter == 20 and (has_any_low_drop and (is_mix or has_brk or has_drill)))
@@ -1658,10 +1784,13 @@ class DDCBeatSyncGenerator:
                         4 if (selected_meter >= 22 and (is_mix or has_brk or has_drill))
                         else (3 if (selected_meter >= 22 or (selected_meter == 21 and (has_brk or has_drill))) else 2)
                     )
-                    bd_bars = _pick_climax_bars(
-                        n_bd, min_gap_bars=5, allowed_mods=(1, 2, 3),
-                        min_progress_ratio=(0.40 if selected_meter <= 20 else 0.0),
-                    )
+                    bd_bars = [
+                        bm_x for bm_x in _pick_climax_bars(
+                            n_bd, min_gap_bars=5, allowed_mods=(1, 2, 3),
+                            min_progress_ratio=(0.40 if selected_meter <= 20 else 0.0),
+                        )
+                        if (not has_twist) or _is_brk_phrase_bar(bm_x)
+                    ]
                     drill_16_cycle = ("ROLL_DRILL_A_16", "ROLL_DRILL_B_16", "CROSS_DRILL_16")
                     for idx_b, bm_b in enumerate(bd_bars):
                         loc_bpm_b = _ann_bpm_at(bm_b)
@@ -1680,7 +1809,7 @@ class DDCBeatSyncGenerator:
                         scheduled_phoenix.append((bm_b, tpl_k, "DDC_BracketDrill", "BRACKET_DRILL"))
 
                 # B) Bracket-Led Stream (tự chọn 1/16 hoặc 1/8 theo BPM CỤC BỘ từng khuôn!)
-                want_bs = (
+                want_bs = allow_s18_boss_motifs and (
                     (selected_meter >= 22 and (is_mix or has_brk or selected_meter >= 23))
                     or (selected_meter == 21 and (is_mix or has_brk))
                     or (selected_meter == 20 and (has_brk or (has_any_low_drop and is_mix)))
@@ -1694,7 +1823,12 @@ class DDCBeatSyncGenerator:
                         n_bs = 3 if has_brk else 2
                     else:
                         n_bs = 2
-                    bs_bars = _pick_climax_bars(n_bs, min_gap_bars=3, allowed_mods=(0, 1, 2, 3))
+                    if n_sel_all > 1 and has_brk:
+                        n_bs = max(1, min(n_bs, 2))
+                    bs_bars = [
+                        bm_x for bm_x in _pick_climax_bars(n_bs + 2, min_gap_bars=3, allowed_mods=(0, 1, 2, 3))
+                        if _is_brk_phrase_bar(bm_x)
+                    ][:n_bs]
                     for idx_s, bm_s in enumerate(bs_bars):
                         loc_band_s = BPMBandPolicy.classify_band(_ann_bpm_at(bm_s))
                         if loc_band_s == BPMBandPolicy.HYPER_SPEED:
@@ -1704,17 +1838,23 @@ class DDCBeatSyncGenerator:
                         scheduled_phoenix.append((bm_s, tpl_s, "DDC_BracketStream", "BRACKET_RUN"))
 
                 # C) Dual-Side Bracket-Under-Hold Cameo (chọn bản chuẩn hay bản FAST theo BPM CỤC BỘ từng khuôn!)
-                if (selected_meter >= 22 or (selected_meter >= 20 and has_any_low_drop)) and (is_mix or has_brk):
+                if allow_s18_boss_motifs and (selected_meter >= 22 or (selected_meter >= 20 and has_any_low_drop)) and (is_mix or has_brk):
                     dh_cnt = 2 if (selected_meter >= 23 and (is_mix or has_brk)) else 1
-                    dh_bars = _pick_climax_bars(dh_cnt, min_gap_bars=10, allowed_mods=(2, 3), min_progress_ratio=0.30)
+                    dh_bars = [
+                        bm_x for bm_x in _pick_climax_bars(dh_cnt + 1, min_gap_bars=10, allowed_mods=(2, 3), min_progress_ratio=0.30)
+                        if _is_brk_phrase_bar(bm_x)
+                    ][:dh_cnt]
                     for bm_h in dh_bars:
                         dh_tpl = "DUAL_HOLD_BRK_FAST" if _ann_bpm_at(bm_h) >= 202.0 else "DUAL_HOLD_BRK"
                         scheduled_phoenix.append((bm_h, dh_tpl, "DDC_DualHoldBracket", "BRACKET_ACCENT"))
 
                 # D) Diagonal Jump-Gallop Cadence (chỉ đặt trên khuôn Drop có BPM cục bộ <= 215 BPM)
-                if selected_meter >= 18 and (is_mix or has_brk) and not (has_run and not has_brk):
+                if allow_s18_boss_motifs and selected_meter >= 18 and (is_mix or has_brk) and not ((has_run or has_twist) and not has_brk):
                     jg_cnt = 2 if selected_meter >= 22 else 1
-                    jg_bars = _pick_climax_bars(jg_cnt, min_gap_bars=12, allowed_mods=(2, 3), min_progress_ratio=0.25)
+                    jg_bars = [
+                        bm_x for bm_x in _pick_climax_bars(jg_cnt + 1, min_gap_bars=12, allowed_mods=(2, 3), min_progress_ratio=0.25)
+                        if _is_brk_phrase_bar(bm_x)
+                    ][:jg_cnt]
                     for bm_j in jg_bars:
                         if _ann_bpm_at(bm_j) <= 215.0:
                             scheduled_phoenix.append((bm_j, "JUMP_GALLOP", "DDC_JumpGallop", "DDC_JUMP"))
@@ -1766,14 +1906,21 @@ class DDCBeatSyncGenerator:
             selected_meter,
         )["hold_sust_scale"])
         is_boss_mix_brk = (selected_meter >= 21 and is_mix)
+        n_sel_sk = max(1, len(active_skills))
+        ordered_sk_list = list(sf_combo["skills"])
+        # Khi ghép nhiều skill (vd BRACKET + TWIST), tiết chế mật độ Bracket để không nuốt chửng skill còn lại!
+        brk_combo_scale = 0.65 if (has_brk and n_sel_sk >= 2) else 1.0
         eff_jump_dens = min(
-            0.32 if selected_meter >= 22 else 0.28,
-            max_jump_density * (2.05 if has_brk else (1.75 if is_boss_mix_brk else 1.05)) * ann_brk_mult,
+            0.30 if selected_meter >= 22 else (0.20 if (has_brk and n_sel_sk >= 2) else 0.25),
+            max_jump_density * (1.85 * brk_combo_scale if has_brk else (1.75 if is_boss_mix_brk else 1.05)) * ann_brk_mult,
         )
         max_jumps_verse = max(3, int(round(orig_n_ticks * max_jump_density * 0.72)))
         max_jumps_drop = max(3, int(round(orig_n_ticks * eff_jump_dens)))
         p_hi_verse = float(np.percentile(orig_prob_vals, 87)) if orig_prob_vals else 0.55
-        drop_pct = 48 if has_brk else (90 if (has_run and not has_brk) else (56 if is_boss_mix_brk else 74))
+        drop_pct = (
+            (60 if n_sel_sk >= 2 else 54) if has_brk
+            else (90 if ((has_run or has_twist) and not has_brk) else (56 if is_boss_mix_brk else 74))
+        )
         p_hi_drop = float(np.percentile(orig_prob_vals, drop_pct)) if orig_prob_vals else 0.50
 
         events: List[Dict[str, Any]] = []
@@ -1781,8 +1928,10 @@ class DDCBeatSyncGenerator:
         last_jump_tick = -999
         verse_min_jump_gap = 16 if selected_meter <= 13 else (12 if selected_meter <= 17 else 10)
         drop_min_jump_gap = (
-            (5 if selected_meter <= 15 else 4) if (has_brk or is_boss_mix_brk)
-            else (16 if (has_run and not has_brk) else (10 if selected_meter <= 13 else (7 if selected_meter <= 17 else 5)))
+            (6 if selected_meter <= 20 else 5) if (has_brk and n_sel_sk >= 2)
+            else ((5 if selected_meter <= 20 else 4) if (has_brk or is_boss_mix_brk)
+                  else (16 if ((has_run or has_twist) and not has_brk)
+                        else (10 if selected_meter <= 13 else (7 if selected_meter <= 17 else 5))))
         )
         total_m_for_arc = max(1, len(measure_roles))
 
@@ -1824,13 +1973,25 @@ class DDCBeatSyncGenerator:
             cur_allow_in_stream_brk = drop_allow_in_stream_brk if is_drop_zone else False
             cur_max_jumps = max_jumps_drop if is_drop_zone else max_jumps_verse
             cur_p_hi = (p_hi_drop * (0.90 if is_final_drop else 1.0)) if is_drop_zone else p_hi_verse
-            # Khi ghép cả RUN_STAIR + BRACKET_JUMP: câu Drop chẵn bung luồng Run dài (accent Bracket mỗi 2 beat),
-            # câu Drop lẻ bung dày Bracket 1/16 (mỗi 1 beat) -> cả 2 skill đều tỏa sáng mà không cắt nát nhau!
-            if is_drop_zone and has_run and has_brk and ((m // 4) % 2 == 0):
-                cur_min_jgap = max(8, drop_min_jump_gap * 2)
-                cur_p_hi = max(cur_p_hi, p_hi_drop * 1.12)
-            elif is_final_drop and has_brk and selected_meter >= 18:
-                cur_min_jgap = max(3, drop_min_jump_gap - 1)
+            # Khi ghép nhiều skill trong Drop (vd BRACKET + TWIST, RUN + BRACKET, DRILL + BRACKET):
+            # Xoay vòng công bằng từng câu 4 khuôn theo đúng thứ tự câu Drop thực (`drop_phrase_ord`)!
+            # - Câu thuộc lượt TWIST / RUN / DRILL / LONGNOTE: tạm ngưng Bracket dày để luồng Twist/Run bung trọn vẹn!
+            # - Câu thuộc lượt BRACKET: bung Bracket sắc nét 2-3 nhịp/khuôn (không spam cứng nhắc 4 Bracket mỗi khuôn!).
+            cur_phrase_owner = None
+            if is_drop_zone and n_sel_sk >= 2 and ordered_sk_list:
+                p_ord_cur = drop_phrase_ord.get(m // 4, m // 4)
+                cur_phrase_owner = ordered_sk_list[p_ord_cur % n_sel_sk]
+
+            if cur_phrase_owner == SkillFocus.TWIST:
+                cur_allow_brackets = False
+                cur_allow_in_stream_brk = False
+                cur_min_jgap = 32  # Giữ câu Twist sạch mượt 100%, không bị Bracket cắt ngang tư thế vắt chéo!
+                cur_p_hi = 0.99
+            elif cur_phrase_owner in (SkillFocus.RUN_STAIR, SkillFocus.DRILL_JACK, SkillFocus.LONGNOTE) and has_brk:
+                cur_min_jgap = max(12, drop_min_jump_gap * 2)
+                cur_p_hi = max(cur_p_hi, p_hi_drop * 1.15)
+            elif is_final_drop and has_brk and selected_meter >= 21 and n_sel_sk == 1:
+                cur_min_jgap = max(4, drop_min_jump_gap - 1)
             else:
                 cur_min_jgap = drop_min_jump_gap if is_drop_zone else verse_min_jump_gap
 
@@ -2047,6 +2208,7 @@ class DDCBeatSyncGenerator:
         is_stamina_song: bool = False,
         skill_focus: str = "MIX",
         repeat_pair_measures: Optional[List[Tuple[int, float]]] = None,
+        measure_musical_ctx: Optional[List[Dict[str, Any]]] = None,
         log_fn: Optional[Callable[[str], None]] = None,
         progress_cb: Optional[Callable[[int], None]] = None,
     ) -> Tuple[Dict[float, str], List[FootTraceEvent], Dict[int, MeasurePacingPlan], Dict[str, int], Dict[str, Any]]:
@@ -2064,6 +2226,7 @@ class DDCBeatSyncGenerator:
         has_drill = SkillFocus.DRILL_JACK in active_skills
         has_brk = SkillFocus.BRACKET_JUMP in active_skills
         has_ln = SkillFocus.LONGNOTE in active_skills
+        has_twist = SkillFocus.TWIST in active_skills
         if log_fn:
             log_fn(f"[DDC NEURAL] Đang chạy mạng Dance Dance Convolution (Drop Skill Focus: {sf_prof['badge']})...")
         if progress_cb:
@@ -2113,6 +2276,7 @@ class DDCBeatSyncGenerator:
             slow_mask=slow_mask,
             skill_focus=sf_key,
             audio_duration_sec=duration_sec,
+            measure_musical_ctx=measure_musical_ctx,
         )
 
         if log_fn:
@@ -2190,6 +2354,15 @@ class DDCBeatSyncGenerator:
         hw_group_aborted: Set[int] = set()
         px_group_active_steps: Dict[int, List[Tuple[int, str, int]]] = {}
         px_group_aborted: Set[int] = set()
+
+        # Lập thứ tự câu Drop thực cho bộ xoay vòng motif đa-skill (đồng bộ 100% với _annotate_events!)
+        gen_drop_phrases = sorted({
+            bm_d // 4
+            for bm_d in range(4, max(5, len(measure_roles) - 2))
+            if measure_roles[bm_d] in ("CLIMAX", "PRE_DROP")
+        })
+        gen_drop_phrase_ord: Dict[int, int] = {p: idx for idx, p in enumerate(gen_drop_phrases)}
+        gen_ordered_sk = list(sf_combo["skills"])
 
         # Theo dõi run 1/16 liên tiếp & chính sách cơ học theo Dải BPM CỤC BỘ từng khuôn (hỗ trợ cả Multi-BPM!)
         gen_bar_bpms = [float(timing_map.get_bpm_at_beat(m_i * 4.0)) for m_i in range(max(1, total_measures))]
@@ -2476,16 +2649,35 @@ class DDCBeatSyncGenerator:
             # Chọn Motif ưu tiên: ngoài Drop (Intro/Verse/Ramp) đi chân đồng nhất chuẩn MIX;
             # chỉ khi vào PRE_DROP / CLIMAX (Drop) mới bung hết các skill đã chọn (hỗ trợ kết hợp nhiều skill)!
             is_drop_zone = role in ("CLIMAX", "PRE_DROP")
-            motif_cycle = (p_idx + (1 if role == "CLIMAX" else 0)) % 4
+            p_drop_ord = gen_drop_phrase_ord.get(p_idx, p_idx)
+            motif_cycle = (p_drop_ord if is_drop_zone else p_idx) % 4
             if role == "CLIMAX":
-                raw_m = sf_prof["motif_climax"][motif_cycle]
-                if gen_bpm_policy["prefer_twist_motif"] and allow_twists and not has_drill and (motif_cycle % 2 == 1):
+                if len(gen_ordered_sk) >= 2:
+                    owner_sk_g = gen_ordered_sk[p_drop_ord % len(gen_ordered_sk)]
+                    if owner_sk_g == SkillFocus.TWIST:
+                        raw_m = "DEEP_TWIST"
+                    elif owner_sk_g == SkillFocus.RUN_STAIR:
+                        raw_m = "STAIRCASE"
+                    elif owner_sk_g == SkillFocus.DRILL_JACK:
+                        raw_m = "DRILL_FLOW"
+                    elif owner_sk_g == SkillFocus.BRACKET_JUMP:
+                        raw_m = "SMOOTH_TWIST" if (p_drop_ord % 2 == 0) else "CENTER_FLOW"
+                    else:
+                        raw_m = "SMOOTH_TWIST"
+                else:
+                    raw_m = sf_prof["motif_climax"][motif_cycle]
+                if gen_bpm_policy["prefer_twist_motif"] and allow_twists and not has_drill and not has_twist and (motif_cycle % 2 == 1):
                     raw_m = "SMOOTH_TWIST"
-                elif gen_band == BPMBandPolicy.HYPER_SPEED and raw_m == "SMOOTH_TWIST":
-                    raw_m = "CENTER_FLOW"
-                phrase_motif = "STAIRCASE" if (raw_m == "SMOOTH_TWIST" and not allow_twists) else raw_m
+                elif gen_band == BPMBandPolicy.HYPER_SPEED and raw_m in ("SMOOTH_TWIST", "DEEP_TWIST"):
+                    raw_m = "SMOOTH_TWIST" if (has_twist and allow_twists) else "CENTER_FLOW"
+                phrase_motif = "STAIRCASE" if (raw_m in ("SMOOTH_TWIST", "DEEP_TWIST") and not allow_twists) else raw_m
             elif role == "PRE_DROP":
-                phrase_motif = "DRILL_FLOW" if (has_drill and not has_run) else "STAIRCASE"
+                if has_twist and allow_twists and not has_drill:
+                    phrase_motif = "SMOOTH_TWIST"
+                elif has_drill and not has_run:
+                    phrase_motif = "DRILL_FLOW"
+                else:
+                    phrase_motif = "STAIRCASE"
             else:
                 # Verse / Intro / Ramp / Cooldown luôn giữ chuẩn MIX trung tính!
                 raw_m = SKILL_FOCUS_PROFILES[SkillFocus.MIX]["motif_ramp"][motif_cycle]
@@ -2529,6 +2721,7 @@ class DDCBeatSyncGenerator:
                                     ds0, jk0 = self._is_ds_violation(prev_active, l0, r0, cur_time, state, selected_meter)
                                     foot_match = (
                                         (px_tpl == "JUMP_GALLOP")
+                                        or px_tpl.startswith("TRIPLE_SLAM_")
                                         or (side_try is l_steps and bool(l0) and not r0)
                                         or (side_try is r_steps and bool(r0) and not l0)
                                     )
@@ -2819,8 +3012,10 @@ class DDCBeatSyncGenerator:
                 sc = cost_l
                 if ai_logp is not None:
                     ai_tid = (5 + lane) if is_hold else lane
-                    # Trọng số Stepmaker Transformer (đã học từ 4.359 chart chính hãng): dẫn đường đi chân tự nhiên chuẩn Andamiro!
-                    sc -= 2.4 * float(ai_logp[ai_tid])
+                    # Trọng số Stepmaker Transformer (đã học từ 4.359 chart chính hãng):
+                    # Riêng trong câu DEEP_TWIST hạ nhẹ hệ số prior trung tính (2.4 -> 0.85) để không đè mất các pha vắt chéo!
+                    ai_w = 0.85 if (phrase_motif == "DEEP_TWIST" and not is_hold) else 2.4
+                    sc -= ai_w * float(ai_logp[ai_tid])
 
                 # 1. Phạt lặp chính nút vừa bước (riêng trong Drop có DRILL & JACK khuyến khích mini-Jack 2 nhịp trên Kick mạnh!)
                 if lane == last_lane:
@@ -2842,13 +3037,17 @@ class DDCBeatSyncGenerator:
                     else:
                         sc += 0.35
 
-                # 3. Đối xứng gương 4/8 khuôn (Mirror Phrasing như stepmaker thực thụ!)
-                if mirror_target_lane is not None and lane == mirror_target_lane:
+                # 3. Đối xứng gương 4/8 khuôn (tắt riêng trong câu DEEP_TWIST để câu Twist không bị kéo copy bước chạy thẳng từ câu Bracket trước!)
+                if mirror_target_lane is not None and lane == mirror_target_lane and phrase_motif != "DEEP_TWIST":
                     sc -= 1.65
 
                 # 4. Motif PIU chuẩn + DNA Markov 3-bước thật từ 4.783 chart Andamiro theo dải BPM + 48 bài PIU RISE
+                drop_twist_active = is_drop_zone and has_twist
                 if is_consec_16 and next_st.body_facing in (BodyOrientation.LEFT_CROSS, BodyOrientation.RIGHT_CROSS):
-                    sc += float(gen_bpm_policy["twist_16_bias"])
+                    if drop_twist_active:
+                        sc += (-0.55 if gen_band in (BPMBandPolicy.LOW_TECH, BPMBandPolicy.MID_ARCADE) else (-0.35 if gen_band == BPMBandPolicy.HIGH_BOSS else 0.65))
+                    else:
+                        sc += float(gen_bpm_policy["twist_16_bias"])
                 sc += get_bpm_band_trigram_bonus(gen_band, prev_lane_before, last_lane, lane)
                 if is_drop_zone and active_skills:
                     sc += get_rise_trigram_bonus(active_skills, prev_lane_before, last_lane, lane)
@@ -2862,6 +3061,33 @@ class DDCBeatSyncGenerator:
                         sc -= stair_bonus
                     elif abs(step_delta) == 1:
                         sc -= (1.05 if drop_run_active else 0.55)
+                elif phrase_motif == "DEEP_TWIST":
+                    # Chuyên skill TWIST (DNA thực chiến 10 bài PIU PHOENIX [TWIST S] LV.1-LV.10:
+                    # Scorpion King S15, Solitary 2 S18, Canon D S20, DUEL S21, Uranium S22):
+                    # Bù trọn chi phí xoay hông của FootSolver (+3.5..+5.2) để chân vắt chéo 90°-135° & M-Run thật sự!
+                    _twist_trigrams = (
+                        (4, 3, 2), (0, 1, 2), (3, 4, 2), (3, 1, 2), (1, 0, 2), (1, 3, 2),
+                        (0, 4, 2), (4, 1, 2), (3, 0, 2), (4, 0, 2), (0, 3, 2), (1, 4, 2),
+                        (0, 2, 3), (4, 2, 1), (1, 2, 4), (3, 2, 0), (0, 1, 3), (4, 3, 1),
+                        (3, 4, 1), (1, 0, 3), (2, 3, 0), (2, 1, 4), (2, 0, 3), (2, 4, 1),
+                    )
+                    if next_st.body_facing in (BodyOrientation.LEFT_CROSS, BodyOrientation.RIGHT_CROSS):
+                        if state.body_facing in (BodyOrientation.FORWARD, BodyOrientation.LEFT_SIDE, BodyOrientation.RIGHT_SIDE):
+                            sc -= 6.40
+                        else:
+                            sc -= 4.20
+                    elif next_st.body_facing in (BodyOrientation.LEFT_SIDE, BodyOrientation.RIGHT_SIDE):
+                        sc -= (4.30 if state.body_facing == BodyOrientation.FORWARD else 3.45)  # Xoay ngang 90° (0<->1, 3<->4) mở thế vào vắt chéo M-Run ngay lập tức!
+                    elif state.body_facing in (BodyOrientation.LEFT_CROSS, BodyOrientation.RIGHT_CROSS):
+                        if lane == 2:
+                            sc -= 3.10  # Trả tâm mượt giữa chuỗi Twist 5 nút (0->3->2->1->4)
+                        elif lane in (0, 1, 3, 4) and lane != prev_lane_before:
+                            sc -= 2.20
+                    if (prev_lane_before, last_lane, lane) in _twist_trigrams:
+                        sc -= 2.10
+                    # Phạt nặng kiểu đá lặp 2 nút A-B-A-B (vd 0-2-0-3-0-2) để ép chân chạy Twist 5 nút thực thụ!
+                    if lane == prev_lane_before:
+                        sc += 3.80
                 elif phrase_motif == "SMOOTH_TWIST":
                     if next_st.body_facing in (BodyOrientation.LEFT_CROSS, BodyOrientation.RIGHT_CROSS):
                         # Khuyến khích vắt chéo mặt trước mượt (L->3, R->1) khi đang đứng thẳng FORWARD (vượt nhẹ ngưỡng side_pen=1.2 của FootSolver ở BPM thấp/vừa!)
@@ -3079,7 +3305,9 @@ class DDCBeatSyncGenerator:
             + pattern_usage.get("DDC_HoldBracketTap", 0)
             + pattern_usage.get("DDC_DualHoldBracket", 0)
             + pattern_usage.get("DDC_JumpGallop", 0)
+            + pattern_usage.get("DDC_TripleDropSlam", 0)
         )
+        ddc_stats["triple_drop_slams"] = pattern_usage.get("DDC_TripleDropSlam", 0)
         ddc_stats["bracket_drill_steps"] = pattern_usage.get("DDC_BracketDrill", 0)
         ddc_stats["bracket_stream_steps"] = pattern_usage.get("DDC_BracketStream", 0)
         ddc_stats["holds"] = (
@@ -3092,9 +3320,10 @@ class DDCBeatSyncGenerator:
         if log_fn:
             bd_txt = f" | BrkDrill={ddc_stats['bracket_drill_steps']}" if ddc_stats["bracket_drill_steps"] else ""
             bs_txt = f" | BrkStream={ddc_stats['bracket_stream_steps']}" if ddc_stats["bracket_stream_steps"] else ""
+            ts_txt = f" | Triple3={ddc_stats['triple_drop_slams']}" if ddc_stats["triple_drop_slams"] else ""
             log_fn(
                 f"[DDC NEURAL | {sf_prof['badge']}] Hoàn tất biên đạo 5 nút PIU: {len(event_map)} hàng sự kiện | "
-                f"Jump/Bracket={ddc_stats['jumps_and_brackets']}{bd_txt}{bs_txt} | Hold={ddc_stats['holds']}."
+                f"Jump/Bracket={ddc_stats['jumps_and_brackets']}{ts_txt}{bd_txt}{bs_txt} | Hold={ddc_stats['holds']}."
             )
         if progress_cb:
             progress_cb(79)
@@ -3118,6 +3347,7 @@ class DDCBeatSyncGenerator:
         calm_measures: Set[int],
         marathon_hold_walk: bool = False,
         strict_no_crossover: bool = False,
+        measure_musical_ctx: Optional[List[Dict[str, Any]]] = None,
     ) -> Dict[int, Tuple[int, List[Tuple[float, str]]]]:
         """
         Sinh các đoạn nghỉ / mở bài / breakdown bám sát beat nhạc 100Hz bằng mạng DDC
@@ -3159,6 +3389,7 @@ class DDCBeatSyncGenerator:
             slow_mask=slow_mask,
             skill_focus="MIX",
             audio_duration_sec=duration_sec,
+            measure_musical_ctx=measure_musical_ctx,
         )
         if not selected_ticks:
             return {}

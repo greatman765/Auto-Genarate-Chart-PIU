@@ -251,9 +251,10 @@ class SkillFocus:
     DRILL_JACK = "DRILL_JACK"
     BRACKET_JUMP = "BRACKET_JUMP"
     LONGNOTE = "LONGNOTE"
+    TWIST = "TWIST"
 
-    ALL = (MIX, RUN_STAIR, DRILL_JACK, BRACKET_JUMP, LONGNOTE)
-    SELECTABLE = (RUN_STAIR, DRILL_JACK, BRACKET_JUMP, LONGNOTE)
+    ALL = (MIX, RUN_STAIR, DRILL_JACK, BRACKET_JUMP, LONGNOTE, TWIST)
+    SELECTABLE = (RUN_STAIR, DRILL_JACK, BRACKET_JUMP, LONGNOTE, TWIST)
 
     @classmethod
     def _norm_single(cls, token: str) -> str:
@@ -268,6 +269,8 @@ class SkillFocus:
             return cls.BRACKET_JUMP
         if "LONG" in raw or "HOLD" in raw:
             return cls.LONGNOTE
+        if "TWIST" in raw or "CROSS" in raw:
+            return cls.TWIST
         return cls.MIX
 
     @classmethod
@@ -328,6 +331,7 @@ class SkillFocus:
                 cls.DRILL_JACK: "DRILL",
                 cls.BRACKET_JUMP: "BRACKET",
                 cls.LONGNOTE: "LONGNOTE",
+                cls.TWIST: "TWIST",
             }
             base["folder_tag"] = "_" + short_map[k]
             return base
@@ -338,12 +342,14 @@ class SkillFocus:
             cls.DRILL_JACK: "DRILL",
             cls.BRACKET_JUMP: "BRACKET",
             cls.LONGNOTE: "LONG",
+            cls.TWIST: "TWIST",
         }
         short_tag = {
             cls.RUN_STAIR: "RUN",
             cls.DRILL_JACK: "DRILL",
             cls.BRACKET_JUMP: "BRK",
             cls.LONGNOTE: "LN",
+            cls.TWIST: "TW",
         }
         profs = [SKILL_FOCUS_PROFILES[k] for k in combo]
         p0 = profs[0]
@@ -355,6 +361,7 @@ class SkillFocus:
             cls.DRILL_JACK: ("DRILL_FLOW", "DRILL_FLOW"),
             cls.BRACKET_JUMP: ("SMOOTH_TWIST", "CENTER_FLOW"),
             cls.LONGNOTE: ("SMOOTH_TWIST", "STAIRCASE"),
+            cls.TWIST: ("DEEP_TWIST", "DEEP_TWIST"),
         }
         drop_motifs = []
         for idx_m in range(4):
@@ -371,6 +378,7 @@ class SkillFocus:
         has_ln = cls.LONGNOTE in combo
         has_drl = cls.DRILL_JACK in combo
         has_run = cls.RUN_STAIR in combo
+        has_tw = cls.TWIST in combo
 
         return {
             "skills": combo,
@@ -380,12 +388,12 @@ class SkillFocus:
             "folder_tag": "_" + "_".join(short_tag[k] for k in combo),
             "accent_rgb": p0["accent_rgb"],
             "secondary_rgb": p1["accent_rgb"],
-            "jump_mult": 1.70 if has_brk else (0.65 if (has_run and not has_drl) else 0.95),
+            "jump_mult": 1.70 if has_brk else (0.60 if ((has_run or has_tw) and not has_drl) else 0.95),
             "bracket_min_meter": 16 if has_brk else 18,
             "in_stream_bracket": bool(has_brk),
-            "hold_mult": 2.00 if has_ln else 0.85,
+            "hold_mult": 2.00 if has_ln else 0.80,
             "longnote_bar_ratio": (0.48 if len(combo) == 2 else 0.36) if has_ln else 0.08,
-            "run_cap_mult": 1.20 if has_run else 1.00,
+            "run_cap_mult": 1.20 if (has_run or has_tw) else 1.00,
             "drill_bias": 1.35 if has_drl else 0.0,
             "allow_controlled_jack": bool(has_drl),
             "preferred_cats_climax": cats_climax,
@@ -490,6 +498,25 @@ SKILL_FOCUS_PROFILES: Dict[str, Dict[str, Any]] = {
         "preferred_cats_ramp": ["Holds", "HoldStreams", "Twists", "Runs"],
         "motif_climax": ("SMOOTH_TWIST", "STAIRCASE", "SMOOTH_TWIST", "CENTER_FLOW"),
         "motif_ramp": ("SMOOTH_TWIST", "CENTER_FLOW", "STAIRCASE", "SMOOTH_TWIST"),
+    },
+    SkillFocus.TWIST: {
+        "display_en": "Twist",
+        "display_vi": "Twist (Vắt chéo / Xoay hông)",
+        "badge": "TWIST",
+        "accent_rgb": (168, 85, 247),      # Electric Purple
+        "secondary_rgb": (217, 70, 239),   # Neon Fuchsia
+        "jump_mult": 0.52,
+        "bracket_min_meter": 19,
+        "in_stream_bracket": False,
+        "hold_mult": 0.70,
+        "longnote_bar_ratio": 0.06,
+        "run_cap_mult": 1.20,
+        "drill_bias": -0.7,
+        "allow_controlled_jack": False,
+        "preferred_cats_climax": ["Twists", "Stairs", "Runs"],
+        "preferred_cats_ramp": ["Twists", "Stairs", "Runs"],
+        "motif_climax": ("DEEP_TWIST", "DEEP_TWIST", "SMOOTH_TWIST", "DEEP_TWIST"),
+        "motif_ramp": ("SMOOTH_TWIST", "STAIRCASE", "SMOOTH_TWIST", "CENTER_FLOW"),
     },
 }
 

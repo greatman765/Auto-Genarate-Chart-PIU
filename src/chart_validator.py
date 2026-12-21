@@ -97,6 +97,17 @@ class ChartValidator:
 
         playable_notes = 0
         total_time_span = timing_map.beat_to_time(sorted_beats[-1]) - timing_map.beat_to_time(sorted_beats[0])
+        # 6 hình 3 nút chụm chân (Triple-Bracket Jump) hợp lệ 100% bằng 2 chân qua tâm ⏹ ở S16+
+        valid_triple_shapes = {
+            frozenset((1, 2, 4)),  # 01101 (↖+⏹+↘)
+            frozenset((0, 2, 3)),  # 10110 (↙+⏹+↗)
+            frozenset((0, 1, 2)),  # 11100 (3 nút bên trái)
+            frozenset((2, 3, 4)),  # 00111 (3 nút bên phải)
+            frozenset((0, 2, 4)),  # 10101 (chữ V dưới)
+            frozenset((1, 2, 3)),  # 01110 (chữ V trên)
+        }
+        triple_rows_count = 0
+        last_triple_beat = -99.0
 
         for b in sorted_beats:
             row = event_map[b]
@@ -110,10 +121,21 @@ class ChartValidator:
             if b < 0.0:
                 errors.append(f"Beat {b}: Event rơi vào beat âm.")
 
-            # CHỐT CHẶN VẬT LÝ & THẨM MỸ PUMP-SINGLE: Trong chế độ Single, tối đa 2 panel cùng lúc (Jump hoặc 2-panel Bracket). Cấm spam 3 nút!
-            active_taps_count = sum(1 for c in row if c in ('1', '2'))
-            if active_taps_count >= 3:
-                errors.append(f"Beat {b}: Hàng có {active_taps_count} nút cùng lúc ('{row}'), vi phạm quy tắc Single (cấm spam 3 nút)!")
+            # CHỐT CHẶN VẬT LÝ & THẨM MỸ PUMP-SINGLE:
+            # - Cấm tuyệt đối >= 4 nút cùng lúc (không thể dậm bằng 2 chân).
+            # - 3 nút chụm chân (Triple-Bracket Jump): chỉ cho phép từ S16+, đúng 6 hình qua tâm ⏹ và giãn >= 0.70 beat (cấm spam!).
+            active_lanes = [ln for ln, c in enumerate(row) if c in ('1', '2')]
+            active_taps_count = len(active_lanes)
+            if active_taps_count >= 4:
+                errors.append(f"Beat {b}: Hàng có {active_taps_count} nút cùng lúc ('{row}'), con người không thể dậm bằng 2 chân!")
+            elif active_taps_count == 3:
+                if target_meter < 16 or frozenset(active_lanes) not in valid_triple_shapes:
+                    errors.append(f"Beat {b}: Hàng có 3 nút cùng lúc ('{row}') không hợp lệ ở S{target_meter}!")
+                elif (b - last_triple_beat) < 0.70 - 1e-6:
+                    errors.append(f"Beat {b}: Spam 3 nút chụm chân quá sát nhau ({b - last_triple_beat:.2f} beat < 0.70 beat)!")
+                else:
+                    triple_rows_count += 1
+                    last_triple_beat = b
 
             for w_start, w_end in warps:
                 if w_start <= b < w_end and any(c in ('1', '2', '3') for c in row):
@@ -121,6 +143,8 @@ class ChartValidator:
 
         if playable_notes == 0:
             raise ChartValidationError("Chart có đúng 0 playable note.")
+        if triple_rows_count > max(12, int(playable_notes * 0.04)):
+            errors.append(f"Tỷ lệ nốt 3 nút chụm chân quá dày ({triple_rows_count} hàng), vi phạm quy tắc chống spam!")
 
         holds_ok, hold_errors = HoldValidator.validate_event_map_holds(event_map)
         if not holds_ok:

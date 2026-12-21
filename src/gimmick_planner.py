@@ -1518,10 +1518,11 @@ class GimmickPlanner:
                 spans_2 = _extract_hold_spans(cur_p2)
 
         # ------------------------------------------------------------------
-        # 4. TOP / BOTTOM HORIZONTAL SPLIT (Tách Tầng Trên – Tầng Dưới Xuyên 2 Thảm Chuẩn PIU Co-op x2!)
+        # 4. TOP / BOTTOM HORIZONTAL SPLIT (Tách Tầng Trên – Tầng Dưới Chuẩn PIU Co-op x2!)
         #    - 1 người đứng trụ giữ 2 cây Hold dài HÀNG DƯỚI ({4, 5} chính giữa hoặc {0, 4}/{5, 9}, Y = -116mm).
-        #    - Người còn lại DI CHUYỂN NGANG XUYÊN CẢ 2 BÀN NHẢY TRÊN HÀNG TRÊN (1 ↔ 3 ↔ 6 ↔ 8, Y = +106mm).
-        #    - Cách nhau 222mm theo chiều dọc -> 0% va chạm thân người, 0% trùng nút, thoát hoàn toàn cảm giác chơi Single!
+        #    - Người còn lại CHẠY STREAM 6 NÚT XUYÊN TÂM CẢ 2 THẢM (1 ↔ 2 ↔ 3 ↔ 6 ↔ 7 ↔ 8):
+        #      3 kiểu chạy luân phiên (Sóng chéo qua tâm / Tam giác 2 thảm băng cầu / Vòng cung xoay tâm),
+        #      chỉ xuất hiện tối đa 2-4 lần cách xa nhau (>= 16 khuôn) như điểm nhấn đặc sản, TUYỆT ĐỐI không lặp nhàm!
         # ------------------------------------------------------------------
         def _range_boundary_hold_clean(b_lo_c: float, b_hi_c: float, sp1, sp2) -> bool:
             """Cho phép thay thế sạch nội dung bên trong [b_lo, b_hi) miễn không có cây Hold nào xuyên qua (b_lo, b_hi) ở 2 đầu.
@@ -1533,54 +1534,110 @@ class GimmickPlanner:
                     return False
             return True
 
-        def _build_top_rail_path(n_steps: int, start_side: str, end_side: str, prev_lns: Set[int], next_lns: Set[int]) -> List[int]:
-            """Tạo đường chạy ngang mượt trên 4 nút hàng trên [1, 3, 6, 8] đi xuyên cả 2 thảm (mọi bước dist <= 2.0, qua seam 3<->6)."""
-            rail = (1, 3, 6, 8)
-            if start_side == "L":
-                idx = 1 if (1 in prev_lns) else 0
-                direction = 1
+        def _build_top_run_path(
+            n_steps: int,
+            start_side: str,
+            end_side: str,
+            prev_lns: Set[int],
+            next_lns: Set[int],
+            variant: int = 0,
+        ) -> List[int]:
+            """Tạo đường CHẠY STREAM 6 nút xuyên tâm [1, 2, 3, 6, 7, 8] trên cả 2 thảm:
+            - Mọi bước trong cùng thảm có dist <= 2.0 (chủ yếu đường chéo 1.41 qua nút tâm 2 & 7).
+            - Mọi lần vượt ranh giới giữa 2 thảm đi đúng cầu seam 3 <-> 6 (dist = 1.0, 0 lỗi biomechanics).
+            - 3 motif chạy khác nhau (0: Sóng chéo 6 nút, 1: Tam giác từng thảm băng cầu, 2: Vòng cung xoay tâm)."""
+            if n_steps <= 0:
+                return []
+
+            # Các chuỗi chạy mẫu vô hạn (mọi bước liền kề khác nhau và vượt thảm đúng qua 3 <-> 6)
+            if variant % 3 == 0:
+                # Motif 0 — Sóng chéo 6 nút xuyên tâm 2 thảm: 1-2-3-6-7-8-7-6-3-2
+                cycle_l = [1, 2, 3, 6, 7, 8, 7, 6, 3, 2]
+                cycle_r = [8, 7, 6, 3, 2, 1, 2, 3, 6, 7]
+            elif variant % 3 == 1:
+                # Motif 1 — Chạy tam giác nhanh từng bên rồi băng cầu giữa: (1-2-3-2-1-2-3) -> (6-7-8-7-6-7-8-7-6) -> (3-2)
+                cycle_l = [1, 2, 3, 2, 1, 2, 3, 6, 7, 8, 7, 6, 7, 8, 7, 6, 3, 2]
+                cycle_r = [8, 7, 6, 7, 8, 7, 6, 3, 2, 1, 2, 3, 2, 1, 2, 3, 6, 7]
             else:
-                idx = 2 if (8 in prev_lns) else 3
-                direction = -1
-            path: List[int] = []
-            for step_i in range(n_steps):
-                path.append(rail[idx])
-                rem = (n_steps - 1) - step_i
-                if rem <= 0:
-                    break
-                # Ở các bước cuối, điều hướng mượt về đúng nửa bàn nhảy kế tiếp (end_side)
-                if end_side == "L" and idx >= 2 and rem <= (idx - 1):
-                    direction = -1
-                elif end_side == "R" and idx <= 1 and rem <= (2 - idx):
-                    direction = 1
-                else:
-                    if idx == 3:
-                        direction = -1
-                    elif idx == 0:
-                        direction = 1
-                idx = max(0, min(3, idx + direction))
-            # Ở các bước cuối, ưu tiên kéo Runner về hẳn góc ngoài nửa bàn nhảy (1 bên Trái, 8 bên Phải)
-            # để cả 2 bàn chân rời hẳn vùng giáp ranh trước khi vào câu tiếp theo!
-            if len(path) >= 2:
-                want_outer = 1 if end_side == "L" else 8
-                if path[-1] != want_outer and path[-2] == (3 if end_side == "L" else 6):
-                    if want_outer not in next_lns:
-                        path[-1] = want_outer
-            # Tránh dậm trùng ô cuối với bước đầu tiên kế tiếp nếu sát 1/16
-            if len(path) >= 2 and next_lns and path[-1] in next_lns:
-                alt_idx = rail.index(path[-1])
-                cand_idxs = [j for j in (alt_idx - 1, alt_idx + 1) if 0 <= j <= 3 and rail[j] != path[-2]]
-                for cj in cand_idxs:
-                    if (end_side == "L" and cj <= 1) or (end_side == "R" and cj >= 2):
-                        if rail[cj] not in next_lns:
-                            path[-1] = rail[cj]
+                # Motif 2 — Vòng cung trên + xoay tâm đổi nhịp: 1-3-2-3-6-8-7-6-3-2-1-2-3-6-7-6-3-2
+                cycle_l = [1, 3, 2, 3, 6, 8, 7, 6, 3, 2, 1, 2, 3, 6, 7, 8, 7, 6, 3, 2]
+                cycle_r = [8, 6, 7, 6, 3, 1, 2, 3, 6, 7, 8, 7, 6, 3, 2, 1, 2, 3, 6, 7]
+
+            base_cycle = cycle_l if start_side == "L" else cycle_r
+            # Tránh dậm trùng ô đầu tiên với prev_lns nếu bước trước rất sát
+            start_off = 0
+            if prev_lns and base_cycle[0] in prev_lns:
+                for off_c in (1, 2):
+                    if off_c < len(base_cycle) and base_cycle[off_c] not in prev_lns:
+                        if (start_side == "L" and base_cycle[off_c] < 5) or (start_side == "R" and base_cycle[off_c] >= 5):
+                            start_off = off_c
                             break
+
+            # Đường dẫn hợp lệ theo đồ thị kề (mọi bước dist <= 2.0, vượt thảm chỉ qua 3 <-> 6)
+            rail6 = (1, 2, 3, 6, 7, 8)
+            pos_map = {ln: idx for idx, ln in enumerate(rail6)}
+
+            path: List[int] = []
+            for i in range(n_steps):
+                if i == 0:
+                    path.append(base_cycle[start_off])
+                    continue
+                rem = (n_steps - 1) - i  # số bước còn lại SAU bước i
+                cur = path[-1]
+                cur_pos = pos_map[cur]
+
+                # Kiểm tra nếu cần bắt đầu dẫn về đúng nửa bàn nhảy kết thúc (end_side)
+                need_steer = False
+                if end_side == "L" and cur >= 5:
+                    # Cần tối thiểu (cur_pos - 2) bước để về tới lane 3 (pos 2)
+                    if rem <= (cur_pos - 2) + 1:
+                        need_steer = True
+                elif end_side == "R" and cur < 5:
+                    # Cần tối thiểu (3 - cur_pos) bước để sang tới lane 6 (pos 3)
+                    if rem <= (3 - cur_pos) + 1:
+                        need_steer = True
+
+                if need_steer:
+                    if end_side == "L":
+                        nxt = rail6[max(0, cur_pos - 1)]
+                    else:
+                        nxt = rail6[min(5, cur_pos + 1)]
+                else:
+                    nxt = base_cycle[(start_off + i) % len(base_cycle)]
+                    # Nếu đang bước cuối cùng và đã ở đúng side nhưng trùng lane kế tiếp thì né mượt trong cùng thảm
+                    if rem == 0:
+                        if (end_side == "L" and nxt >= 5) or (end_side == "R" and nxt < 5):
+                            nxt = rail6[max(0, cur_pos - 1)] if end_side == "L" else rail6[min(5, cur_pos + 1)]
+                    # Đảm bảo tính liên tục đồ thị (không nhảy vượt seam bỏ qua 3/6 và không jack)
+                    if nxt == cur or ((cur < 5) != (nxt < 5) and {cur, nxt} != {3, 6}):
+                        step_dir = -1 if cur_pos >= 3 else 1
+                        nxt = rail6[max(0, min(5, cur_pos + step_dir))]
+                path.append(nxt)
+
+            # Bảo đảm bước cuối cùng nằm đúng nửa end_side và không trùng next_lns (tránh jack khi ra khỏi cụm)
+            if len(path) >= 2:
+                last_ln = path[-1]
+                prev_ln = path[-2]
+                same_side_cands = [1, 2, 3] if end_side == "L" else [6, 7, 8]
+                if last_ln not in same_side_cands or (next_lns and last_ln in next_lns):
+                    for cand in same_side_cands:
+                        if cand == prev_ln:
+                            continue
+                        if (prev_ln < 5) != (cand < 5) and {prev_ln, cand} != {3, 6}:
+                            continue
+                        if next_lns and cand in next_lns:
+                            continue
+                        path[-1] = cand
+                        break
             return path
 
-        # Gom các đoạn nghỉ / chuyển giao / dạo (BREAKDOWN, COOLDOWN, WARMUP) thành các cụm 2–4 khuôn liền kề
+        # Chỉ chọn tối đa 2-4 điểm nhấn Top/Bottom Split cách xa nhau (>= 16 khuôn) để tạo cao trào đặc sản,
+        # TUYỆT ĐỐI không lặp đi lặp lại nhàm chán ở mọi đoạn nghỉ!
+        max_splits = 2 if total_measures < 56 else (3 if total_measures < 104 else 4)
+        min_split_gap_m = 16
         split_blocks: List[Tuple[int, int]] = []
-        m_cur = 2
-        while m_cur < total_measures - 2:
+        m_cur = 4
+        while m_cur < total_measures - 4:
             r_cur = roles[m_cur] if m_cur < len(roles) else "NORMAL"
             if r_cur in ("BREAKDOWN", "COOLDOWN", "WARMUP"):
                 m_end = m_cur + 1
@@ -1590,18 +1647,19 @@ class GimmickPlanner:
                         break
                     m_end += 1
                 if (m_end - m_cur) >= 2:
-                    # Tách cụm dài 4 khuôn thành tối đa 2 cụm 2 khuôn (hoặc giữ nguyên 2-4 khuôn nếu nhịp thưa)
-                    split_blocks.append((m_cur, m_end))
+                    # Mỗi lần chỉ lấy đúng 1 cụm gọn 2 khuôn (không chia đôi lặp 2 lần liền kề!)
+                    if not split_blocks or (m_cur - split_blocks[-1][1]) >= min_split_gap_m:
+                        split_blocks.append((m_cur, m_cur + 2))
                 m_cur = m_end
             else:
                 m_cur += 1
 
-        # Nếu bài ít đoạn nghỉ (vd bài EDM cao trào liên tục), bổ sung thêm 1-2 cụm RAMP 2 khuôn cách đều nhau
-        if len(split_blocks) < 2 and total_measures >= 24:
-            for frac in (0.35, 0.68):
+        # Nếu bài ít đoạn nghỉ (vd bài EDM cao trào liên tục), bổ sung thêm tối đa 2 cụm cách đều ở ~32% & ~66%
+        if len(split_blocks) < 2 and total_measures >= 28:
+            for frac in (0.32, 0.66):
                 ms = max(4, (int(total_measures * frac) // 4) * 4)
                 me = min(total_measures - 4, ms + 2)
-                if me - ms == 2 and all(me <= bs or ms >= be for bs, be in split_blocks):
+                if me - ms == 2 and all((ms >= be + min_split_gap_m) or (me + min_split_gap_m <= bs) for bs, be in split_blocks):
                     r_ms = roles[ms] if ms < len(roles) else "RAMP"
                     if r_ms not in ("REST", "ENDING"):
                         split_blocks.append((ms, me))
@@ -1610,10 +1668,14 @@ class GimmickPlanner:
         spans_1 = _extract_hold_spans(cur_p1)
         spans_2 = _extract_hold_spans(cur_p2)
         split_turn = 0
+        last_split_end_m = -99
 
         for m_s, m_e in split_blocks:
-            # Nếu cụm dài 4 khuôn -> chia làm 2 nửa 2 khuôn để P1 & P2 đổi vai cho nhau (cả 2 đều được chạy hàng trên!)
-            sub_ranges = [(m_s, m_s + 2), (m_s + 2, m_e)] if (m_e - m_s) >= 4 else [(m_s, m_e)]
+            if choreo_stats["top_bottom_splits"] >= max_splits:
+                break
+            if m_s - last_split_end_m < min_split_gap_m:
+                continue
+            sub_ranges = [(m_s, min(m_e, m_s + 2))]
             for sub_s, sub_e in sub_ranges:
                 b_lo, b_hi = sub_s * 4.0, sub_e * 4.0
                 if not _range_boundary_hold_clean(b_lo, b_hi, spans_1, spans_2):
@@ -1631,20 +1693,49 @@ class GimmickPlanner:
                 if len(raw_block_beats) < 4:
                     continue
 
-                # Giữ nhịp chạy hàng trên sạch đẹp (tối thiểu cách nhau 0.5 beat = 1/8 trong đoạn nghỉ/dạo; giữ đều nhịp!)
+                # Tạo nhịp CHẠY thực sự (1/8 liên tục + bung 1/16 ở khuôn thứ 2 cho cấp Khá/Khó/Quỷ),
+                # thoát hoàn toàn cảm giác bước chậm rì qua lại!
                 sub_role = roles[sub_s] if sub_s < len(roles) else "BREAKDOWN"
-                min_runner_dt = 0.50 if sub_role in ("BREAKDOWN", "COOLDOWN", "WARMUP", "REST") else (0.50 if tier in ("CHILL", "CASUAL") else 0.25)
+                if tier in ("HARD", "BOSS"):
+                    min_runner_dt = 0.25
+                elif tier == "STANDARD":
+                    min_runner_dt = 0.25 if sub_role not in ("WARMUP", "REST") else 0.50
+                else:
+                    min_runner_dt = 0.50
+
                 runner_beats: List[float] = []
                 for rb in raw_block_beats:
                     if not runner_beats or (rb - runner_beats[-1]) >= min_runner_dt - 1e-6:
                         runner_beats.append(rb)
-                # Nếu beat quá thưa trên đoạn dài -> chèn phách 1/2 beat đều để tạo đường chạy ngang rõ ràng
-                if len(runner_beats) < 4:
-                    runner_beats = [round(b_lo + 1.0 * i, 4) for i in range(int(b_hi - b_lo))]
-                if len(runner_beats) < 4:
+
+                # Nếu nhịp gốc trên 2 khuôn (8 beat) quá thưa (< 10 bước) -> xây luồng chạy đều 1/8 (+ bung 1/16 ở khuôn 2 với Hard/Boss)
+                if len(runner_beats) < 10 and (b_hi - b_lo) >= 7.5:
+                    synth_beats: List[float] = []
+                    # Khuôn 1: chạy đều 1/8 xuyên 2 thảm (0.5 beat/bước)
+                    t_c = b_lo
+                    while t_c < b_lo + 4.0 - 1e-6:
+                        synth_beats.append(round(t_c, 4))
+                        t_c += 0.50
+                    # Khuôn 2: cấp Hard/Boss tăng tốc stream 1/16 gọn 2 beat (4.0..6.0) rồi hãm 1/8 về pad nhà
+                    if tier in ("HARD", "BOSS"):
+                        t_c = b_lo + 4.0
+                        while t_c < b_lo + 6.0 - 1e-6:
+                            synth_beats.append(round(t_c, 4))
+                            t_c += 0.25
+                        t_c = b_lo + 6.0
+                        while t_c <= b_hi - 0.50 + 1e-6:
+                            synth_beats.append(round(t_c, 4))
+                            t_c += 0.50
+                    else:
+                        t_c = b_lo + 4.0
+                        while t_c <= b_hi - 0.50 + 1e-6:
+                            synth_beats.append(round(t_c, 4))
+                            t_c += 0.50
+                    runner_beats = synth_beats
+                if len(runner_beats) < 6:
                     continue
 
-                # Luân phiên vai trò: lượt chẵn P1 chạy hàng trên / P2 giữ Hold hàng dưới; lượt lẻ đổi ngược!
+                # Luân phiên vai trò: lượt chẵn P1 chạy / P2 giữ Hold hàng dưới; lượt lẻ đổi ngược!
                 runner_is_p1 = (split_turn % 2 == 0)
                 cand_p1 = _clone_map(cur_p1)
                 cand_p2 = _clone_map(cur_p2)
@@ -1661,12 +1752,12 @@ class GimmickPlanner:
                 # Bảo đảm nhịp đầu của Runner không vi phạm bước nhảy xa / đổi pad sát beat trước
                 if prev_rb is not None and (runner_beats[0] - prev_rb) <= 0.50 + 1e-6:
                     runner_beats = [rb for rb in runner_beats if (rb - prev_rb) >= 0.50 - 1e-6]
-                    if len(runner_beats) < 4:
+                    if len(runner_beats) < 6:
                         continue
                 # Bảo đảm nhịp cuối của Runner chừa tối thiểu 0.5 beat trước nhịp đầu tiên sau cụm
                 if next_rb is not None:
                     runner_beats = [rb for rb in runner_beats if (next_rb - rb) >= 0.50 - 1e-6]
-                    if len(runner_beats) < 4:
+                    if len(runner_beats) < 6:
                         continue
 
                 # Chọn cặp Hold 2 chân HÀNG DƯỚI cho Anchor:
@@ -1706,8 +1797,10 @@ class GimmickPlanner:
                 if not anchor_candidates:
                     continue
 
-                top_path = _build_top_rail_path(len(runner_beats), r_start_side, r_end_side, prev_rlns, next_rlns)
-                # Phải thực sự đi xuyên qua cả 2 bàn nhảy (có cả nút pad trái {1,3} lẫn pad phải {6,8})
+                top_path = _build_top_run_path(
+                    len(runner_beats), r_start_side, r_end_side, prev_rlns, next_rlns, variant=split_turn
+                )
+                # Phải thực sự chạy xuyên qua cả 2 bàn nhảy (có cả nút pad trái {1,2,3} lẫn pad phải {6,7,8})
                 if not (any(x < 5 for x in top_path) and any(x >= 5 for x in top_path)):
                     continue
 
@@ -1739,9 +1832,15 @@ class GimmickPlanner:
                         rb for rb in runner_beats
                         if not (round(rb, 4) in t_runner and any(ch == "3" for ch in t_runner[round(rb, 4)].values()))
                     ]
-                    if len(eff_r_beats) < 4:
+                    if len(eff_r_beats) < 6:
                         continue
-                    eff_top_path = top_path[:len(eff_r_beats)] if len(eff_r_beats) == len(runner_beats) else _build_top_rail_path(len(eff_r_beats), r_start_side, r_end_side, prev_rlns, next_rlns)
+                    eff_top_path = (
+                        top_path[:len(eff_r_beats)]
+                        if len(eff_r_beats) == len(runner_beats)
+                        else _build_top_run_path(
+                            len(eff_r_beats), r_start_side, r_end_side, prev_rlns, next_rlns, variant=split_turn
+                        )
+                    )
                     if not (any(x < 5 for x in eff_top_path) and any(x >= 5 for x in eff_top_path)):
                         continue
 
@@ -1755,6 +1854,7 @@ class GimmickPlanner:
                         cur_p1, cur_p2 = t_p1, t_p2
                         choreo_stats["top_bottom_splits"] += 1
                         split_turn += 1
+                        last_split_end_m = sub_e
                         spans_1 = _extract_hold_spans(cur_p1)
                         spans_2 = _extract_hold_spans(cur_p2)
                         committed_split = True

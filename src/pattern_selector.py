@@ -814,6 +814,7 @@ class PatternSelector:
                 "DRILL_JACK": ("Drills", ["rise_drill_jack", "drill"]),
                 "BRACKET_JUMP": ("Brackets", ["rise_bracket_jump", "brackets"]),
                 "LONGNOTE": ("HoldStreams", ["rise_longnote", "hold_stream", "hold_walk"]),
+                "TWIST": ("Twists", ["phoenix_twist", "twist"]),
             }
             for r_sk, (r_cat, r_tags) in rise_cat_map.items():
                 for idx_m, m_item in enumerate(rise_skills.get(r_sk, {}).get("verified_motifs", [])):

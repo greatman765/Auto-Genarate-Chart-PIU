@@ -589,6 +589,19 @@ class FootSolver:
                         if ok_l and ok_r:
                             candidates_3.append(("R_BRACKET", cost_l + cost_r, {l_lane}, set(bp)))
 
+            # Hỗ trợ 3 nút chụm 1 bên (bên Trái 11100 = {0,1,2}: L={0}, R kẹp (1,2); bên Phải 00111 = {2,3,4}: L kẹp (2,3), R={4})
+            if not test_state.left_foot.holding_lanes and not test_state.right_foot.holding_lanes:
+                if taps_set == {0, 1, 2} and row[1] == row[2]:
+                    ok_l, cost_l, _ = cls.evaluate_transition_cost("L", test_state.left_foot.occupied_lanes, {0}, delta_t, False, False)
+                    ok_r, cost_r, _ = cls.evaluate_transition_cost("R", test_state.right_foot.occupied_lanes, {1, 2}, delta_t, True, False)
+                    if ok_l and ok_r:
+                        candidates_3.append(("SIDE_L3", cost_l + cost_r + 0.5, {0}, {1, 2}))
+                elif taps_set == {2, 3, 4} and row[2] == row[3]:
+                    ok_l, cost_l, _ = cls.evaluate_transition_cost("L", test_state.left_foot.occupied_lanes, {2, 3}, delta_t, True, False)
+                    ok_r, cost_r, _ = cls.evaluate_transition_cost("R", test_state.right_foot.occupied_lanes, {4}, delta_t, False, False)
+                    if ok_l and ok_r:
+                        candidates_3.append(("SIDE_R3", cost_l + cost_r + 0.5, {2, 3}, {4}))
+
             if candidates_3:
                 candidates_3.sort(key=lambda x: x[1])
                 mode, cost_total, final_l, final_r = candidates_3[0]
