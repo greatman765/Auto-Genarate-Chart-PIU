@@ -506,6 +506,189 @@ class CoopX2Builder:
             cur_idx = dp[k][cur_idx][1]
         return chosen
 
+    @staticmethod
+    def _row_to_coop_token(row: Dict[int, str]) -> int:
+        if not row:
+            return 0
+        taps = [ln for ln, ch in row.items() if ch == "1"]
+        heads = [ln for ln, ch in row.items() if ch == "2"]
+        tails = [ln for ln, ch in row.items() if ch == "3"]
+        if len(taps) + len(heads) >= 2:
+            return 31
+        if heads:
+            return 11 + heads[0]
+        if taps:
+            return 1 + taps[0]
+        if tails:
+            return 21 + tails[0]
+        return 0
+
+    @classmethod
+    def _solve_ai_interlock_segment(
+        cls,
+        seg_beats: List[float],
+        prev_p1: Set[int],
+        prev_p2: Set[int],
+        prev_beat_p1: Optional[float],
+        prev_beat_p2: Optional[float],
+        next_p1: Set[int],
+        next_p2: Set[int],
+        next_beat: Optional[float],
+        p1_start_right: bool,
+        p1_upper: bool = True,
+        ai_step_logprobs: Optional[List[Optional[Tuple[np.ndarray, np.ndarray]]]] = None,
+    ) -> Optional[List[Tuple[int, int]]]:
+        """Solve a dual-active 10-panel upper/lower rail interlocking segment via 2D-constrained Viterbi DP."""
+        n = len(seg_beats)
+        if n < 4:
+            return None
+
+        upper_rail = (1, 2, 3, 6, 7, 8)
+        lower_rail = (0, 2, 4, 5, 7, 9)
+        p1_rail = upper_rail if p1_upper else lower_rail
+        p2_rail = lower_rail if p1_upper else upper_rail
+
+        valid_pairs: List[Tuple[int, int]] = []
+        for c1 in p1_rail:
+            x1, y1 = cls._PANEL_COORDS[c1]
+            for c2 in p2_rail:
+                if c1 == c2:
+                    continue
+                x2, y2 = cls._PANEL_COORDS[c2]
+                # Keep upper and lower body corridors cleanly separated to prevent torso collisions
+                if c1 == 2 and c2 < 5:
+                    continue
+                if c1 == 7 and c2 >= 5:
+                    continue
+                if c2 == 2 and c1 < 5:
+                    continue
+                if c2 == 7 and c1 >= 5:
+                    continue
+                if abs(y1 - y2) < 1.5 and abs(x1 - x2) < 2.0:
+                    continue
+                valid_pairs.append((c1, c2))
+
+        if not valid_pairs:
+            return None
+
+        def _step_neural_bonus(step_k: int, c1: int, c2: int) -> float:
+            if not ai_step_logprobs or step_k >= len(ai_step_logprobs):
+                return 0.0
+            lp_pair = ai_step_logprobs[step_k]
+            if lp_pair is None:
+                return 0.0
+            lp1, lp2 = lp_pair
+            return 2.6 * (float(lp1[1 + c1]) + float(lp2[1 + c2]))
+
+        dt0_p1 = (seg_beats[0] - prev_beat_p1) if prev_beat_p1 is not None else 99.0
+        dt0_p2 = (seg_beats[0] - prev_beat_p2) if prev_beat_p2 is not None else 99.0
+        dt_end = (next_beat - seg_beats[-1]) if next_beat is not None else 99.0
+        p1_opp_is_right = not p1_start_right
+
+        dp: List[Dict[int, Tuple[float, int]]] = []
+        dp0: Dict[int, Tuple[float, int]] = {}
+        for idx, (c1, c2) in enumerate(valid_pairs):
+            if dt0_p1 <= 2.0 + 1e-6 and dt0_p2 <= 2.0 + 1e-6:
+                if (c1 in prev_p2) or (c2 in prev_p1):
+                    continue
+            if (
+                cls._is_transition_ok(prev_p1, {c1}, dt0_p1, allow_jack=False)
+                and cls._is_transition_ok(prev_p2, {c2}, dt0_p2, allow_jack=False)
+            ):
+                sc = _step_neural_bonus(0, c1, c2)
+                if c1 in (3, 6, 4, 5):
+                    sc += 1.5
+                if c2 in (3, 6, 4, 5):
+                    sc += 1.5
+                dp0[idx] = (sc, -1)
+        if not dp0:
+            return None
+        dp.append(dp0)
+
+        for k in range(1, n):
+            dt_k = seg_beats[k] - seg_beats[k - 1]
+            dp_k: Dict[int, Tuple[float, int]] = {}
+            for cur_idx, (c1, c2) in enumerate(valid_pairs):
+                base_rew = _step_neural_bonus(k, c1, c2)
+                if (c1 >= 5) == p1_opp_is_right:
+                    base_rew += 2.2
+                if (c2 < 5) == p1_opp_is_right:
+                    base_rew += 2.2
+                if c1 in (3, 6, 4, 5):
+                    base_rew += 0.8
+                if c2 in (3, 6, 4, 5):
+                    base_rew += 0.8
+
+                best_sc = -1e12
+                best_prev = -1
+                for prev_idx, (prev_sc, gp_idx) in dp[k - 1].items():
+                    p1_prev, p2_prev = valid_pairs[prev_idx]
+                    if c1 == p2_prev and c2 == p1_prev:
+                        continue
+                    if not (
+                        cls._is_transition_ok({p1_prev}, {c1}, dt_k, allow_jack=False)
+                        and cls._is_transition_ok({p2_prev}, {c2}, dt_k, allow_jack=False)
+                    ):
+                        continue
+                    sc = prev_sc + base_rew
+                    if c1 == p1_prev:
+                        sc -= 14.0
+                    if c2 == p2_prev:
+                        sc -= 14.0
+                    if (p1_prev < 5) != (c1 < 5):
+                        sc += 4.2
+                    if (p2_prev < 5) != (c2 < 5):
+                        sc += 4.2
+                    d1 = cls._dist_2d(p1_prev, c1)
+                    d2 = cls._dist_2d(p2_prev, c2)
+                    if 0.9 <= d1 <= 2.25:
+                        sc += 1.0
+                    if 0.9 <= d2 <= 2.25:
+                        sc += 1.0
+                    if gp_idx != -1:
+                        gp1, gp2 = valid_pairs[gp_idx]
+                        if c1 == gp1:
+                            sc -= 6.5
+                        if c2 == gp2:
+                            sc -= 6.5
+                    if sc > best_sc:
+                        best_sc = sc
+                        best_prev = prev_idx
+                if best_prev != -1:
+                    dp_k[cur_idx] = (best_sc, best_prev)
+            if not dp_k:
+                return None
+            dp.append(dp_k)
+
+        best_last: Optional[int] = None
+        best_last_sc = -1e12
+        for idx, (sc, _) in dp[-1].items():
+            c1, c2 = valid_pairs[idx]
+            if (
+                cls._is_transition_ok({c1}, next_p1, dt_end, allow_jack=False)
+                and cls._is_transition_ok({c2}, next_p2, dt_end, allow_jack=False)
+            ):
+                if sc > best_last_sc:
+                    best_last_sc = sc
+                    best_last = idx
+
+        if best_last is None:
+            return None
+
+        out: List[Tuple[int, int]] = [(0, 0)] * n
+        cur_i = best_last
+        for k in range(n - 1, -1, -1):
+            out[k] = valid_pairs[cur_i]
+            cur_i = dp[k][cur_i][1]
+
+        p1_seq = [a for a, _ in out]
+        p2_seq = [b for _, b in out]
+        p1_crossed = any(x < 5 for x in p1_seq) and any(x >= 5 for x in p1_seq)
+        p2_crossed = any(x < 5 for x in p2_seq) and any(x >= 5 for x in p2_seq)
+        if not (p1_crossed or p2_crossed) and (len(set(p1_seq)) < 3 or len(set(p2_seq)) < 3):
+            return None
+        return out
+
     @classmethod
     def _solve_seam_bridge(
         cls,
@@ -538,6 +721,8 @@ class CoopX2Builder:
         dp0: Dict[Tuple[int, int], Tuple[float, Optional[Tuple[int, int]]]] = {}
         for c1 in start_pool:
             c2 = cls._POINT_MIRROR[c1]
+            if dt0 <= 2.0 + 1e-6 and ((c1 in prev_p2) or (c2 in prev_p1)):
+                continue
             if (
                 cls._is_transition_ok(prev_p1, {c1}, dt0, allow_jack=False)
                 and cls._is_transition_ok(prev_p2, {c2}, dt0, allow_jack=False)
@@ -558,6 +743,8 @@ class CoopX2Builder:
                 c2 = cls._POINT_MIRROR[c1]
                 for (p1, p1_prev2), (prev_sc, _) in dp[k - 1].items():
                     p2 = cls._POINT_MIRROR[p1]
+                    if c1 == p2 and c2 == p1:
+                        continue
                     if not (
                         cls._is_transition_ok({p1}, {c1}, dt_k, allow_jack=False)
                         and cls._is_transition_ok({p2}, {c2}, dt_k, allow_jack=False)
@@ -855,24 +1042,27 @@ class CoopX2Builder:
         for lane, hb in open_single_holds.items():
             hold_spans.append((hb, max_beat + 4.0, lane))
 
-        # 1b. Nạp Co-op x2 Transformer AI (train từ 321 chart Co-op chính hãng trên Colab) nếu có file audio + model
-        coop_ai_phrase_pref: Dict[int, str] = {}   # p_idx -> "X_MIRROR" | "POINT_MIRROR" | "UNISON"
-        coop_ai_cross_score: Dict[int, float] = {} # p_idx -> xu hướng đổi bên / đi cầu giữa
-        coop_ai_hold_lane_l: Dict[int, int] = {}   # m_idx -> lane Hold nghỉ ưa thích bên trái (0..4)
-        coop_ai_hold_lane_r: Dict[int, int] = {}   # m_idx -> lane Hold nghỉ ưa thích bên phải (5..9)
+        # Load offline Co-op x2 Transformer (321 official Co-op charts) for phrase & step-level guidance
+        coop_adv = None
+        coop_c_feats = None
+        beat_to_idx: Dict[float, int] = {b: i for i, b in enumerate(sorted_beats)}
+        coop_ai_phrase_pref: Dict[int, str] = {}
+        coop_ai_cross_score: Dict[int, float] = {}
+        coop_ai_hold_lane_l: Dict[int, int] = {}
+        coop_ai_hold_lane_r: Dict[int, int] = {}
         if audio_path and timing_map is not None and sorted_beats:
             try:
                 from src.step_transformer import PIUCoopAdvisor, build_event_feature_matrix
-                coop_adv = PIUCoopAdvisor(ctx_len=48)
-                if coop_adv.is_ready:
-                    c_feats = build_event_feature_matrix(sorted_beats, timing_map, audio_path, 15)
-                    # Quét mẫu nhanh (tối đa 160 điểm phân đều theo khuôn) để suy luận bố cục Co-op x2 siêu nhẹ trên CPU (~0.3s!)
+                _adv = PIUCoopAdvisor(ctx_len=48)
+                if _adv.is_ready:
+                    coop_adv = _adv
+                    coop_c_feats = build_event_feature_matrix(sorted_beats, timing_map, audio_path, 15)
                     hist_p1: List[int] = []
                     hist_p2: List[int] = []
                     phrase_votes: Dict[int, Dict[str, float]] = {}
                     step_stride = max(1, len(sorted_beats) // 160)
                     for idx_c in range(0, len(sorted_beats), step_stride):
-                        res_ai = coop_adv.predict_next_pair_logprobs(hist_p1, hist_p2, c_feats, idx_c)
+                        res_ai = coop_adv.predict_next_pair_logprobs(hist_p1, hist_p2, coop_c_feats, idx_c)
                         if res_ai is None:
                             continue
                         lp1, lp2 = res_ai
@@ -882,7 +1072,6 @@ class CoopX2Builder:
                         m_c = int(b_c // 4.0)
                         p_c = m_c // 4
 
-                        # Đo xác suất đối xứng gương (p2 == 9 - p1) vs song song (p2 == p1 + 5) vs cầu giữa {3,4,5,6}
                         mir_sc = sum(float(p1_pr[1 + ln] * p2_pr[1 + (9 - ln)]) for ln in range(5))
                         uni_sc = sum(float(p1_pr[1 + ln] * p2_pr[1 + (ln + 5)]) for ln in range(5))
                         pm_sc = sum(float(p1_pr[1 + ln] * p2_pr[1 + (9 - (4 - ln))]) for ln in range(5))
@@ -895,7 +1084,6 @@ class CoopX2Builder:
                         pv["CROSS"] += crs_sc
                         pv["N"] += 1.0
 
-                        # Chọn ô Hold nghỉ ưa thích từ đầu ra Hold Head (11..20) của AI trên nửa trái (0..4) & nửa phải (5..9)
                         h_l = int(np.argmax(lp1[11:16]))
                         h_r = 5 + int(np.argmax(lp2[16:21]))
                         coop_ai_hold_lane_l[m_c] = h_l
@@ -911,7 +1099,7 @@ class CoopX2Builder:
                         coop_ai_phrase_pref[p_k] = best_st
                     if log_fn:
                         log_fn(
-                            f"[CO-OP AI] Đã nạp Co-op x2 Transformer (321 chart chính hãng) định hướng đội hình & Hold nghỉ cho {len(phrase_votes)} câu nhạc!"
+                            f"[CO-OP AI] Loaded Co-op x2 Transformer (321 official charts) for phrase & 10-panel interlock guidance across {len(phrase_votes)} phrases."
                         )
             except Exception:
                 pass
@@ -984,6 +1172,9 @@ class CoopX2Builder:
             is_xm = (mode_style == "X_MIRROR")
             is_relay_p1 = (mode_style == "RELAY_P1")
             is_relay_p2 = (mode_style == "RELAY_P2")
+            is_asym_p1 = (mode_style == "ASYM_DUET_P1")
+            is_asym_p2 = (mode_style == "ASYM_DUET_P2")
+            is_call_resp = (mode_style == "CALL_RESPONSE")
             p1_r: Dict[int, str] = {}
             p2_r: Dict[int, str] = {}
             for ln, ch in enumerate(row_str):
@@ -998,22 +1189,44 @@ class CoopX2Builder:
                         p2_r[p2_ln] = "3"
                         active_p2_lanes.discard(p2_ln)
 
-            # Bảo hiểm Co-op x2: nếu single_event_map có hàng 3 nút chụm chân (01101/10110/11100/00111 ở S16+),
-            # tự rút gọn về Jump 2 chân sạch (bỏ nút tâm 2) để 2 người nhảy Co-op không bị dính 3 nút/người!
             if row_str.count("1") >= 3 and "2" not in row_str and "3" not in row_str:
                 arr_c = list(row_str)
                 if arr_c[2] == "1":
                     arr_c[2] = "0"
                 row_str = "".join(arr_c)
 
+            beat_in_m = b_val % 4.0
+            is_strong_quarter = abs(round(beat_in_m) - beat_in_m) < 1e-4
+            is_half_beat = abs(beat_in_m - 0.0) < 1e-4 or abs(beat_in_m - 2.0) < 1e-4
+            use_pm_map = is_pm or is_relay_p1 or is_relay_p2 or is_asym_p1 or is_asym_p2 or is_call_resp
+
             for ln, ch in enumerate(row_str):
                 if ch not in ("1", "2"):
                     continue
-                p1_ln, p2_ln = cls._map_base_lanes(ln, pad_right, is_mirror=is_xm, point_mirror=(is_pm or is_relay_p1 or is_relay_p2))
-                target_p1 = None if is_relay_p2 else p1_ln
-                target_p2 = None if is_relay_p1 else p2_ln
-                # Không bao giờ ghi đè đuôi Hold '3' vừa đóng trên cùng lane & cùng beat
-                # (tránh hở Hold vĩnh viễn khi đổi kiểu ánh xạ ở ranh giới khuôn nhạc!)
+                p1_ln, p2_ln = cls._map_base_lanes(ln, pad_right, is_mirror=is_xm, point_mirror=use_pm_map)
+                if is_relay_p2:
+                    target_p1, target_p2 = None, p2_ln
+                elif is_relay_p1:
+                    target_p1, target_p2 = p1_ln, None
+                elif is_asym_p1:
+                    # P1 leads full rhythm; P2 accompanies on strong quarter beats and holds
+                    target_p1 = p1_ln
+                    target_p2 = p2_ln if (is_strong_quarter or ch == "2") else None
+                elif is_asym_p2:
+                    # P2 leads full rhythm; P1 accompanies on strong quarter beats and holds
+                    target_p1 = p1_ln if (is_strong_quarter or ch == "2") else None
+                    target_p2 = p2_ln
+                elif is_call_resp:
+                    # 2-beat Call-and-Response trade-off with shared downbeat/half-bar accents
+                    if beat_in_m < 2.0 - 1e-4:
+                        target_p1 = p1_ln
+                        target_p2 = p2_ln if (is_half_beat or ch == "2") else None
+                    else:
+                        target_p1 = p1_ln if (is_half_beat or ch == "2") else None
+                        target_p2 = p2_ln
+                else:
+                    target_p1, target_p2 = p1_ln, p2_ln
+
                 if target_p1 is not None and p1_r.get(target_p1) == "3":
                     target_p1 = None
                 if target_p2 is not None and p2_r.get(target_p2) == "3":
@@ -1062,26 +1275,46 @@ class CoopX2Builder:
                     return np1, np2, b_n
             return set(), set(), None
 
-        # 3. Biên đạo tuần tự từng khuôn nhạc (bảo toàn 5-panel gốc + cầu nối đối xứng qua lại mượt mà)
+        # Step 3: Sequential measure choreography with active duets, swaps, and AI 10-panel interlocks
         active_single_map: Dict[int, Tuple[int, int]] = {}
         active_p1_lanes: Set[int] = set()
         active_p2_lanes: Set[int] = set()
         cur_p1_right = False
         measures_on_side = 0
         seam_swap_idx = 0
-        last_tap_state: Tuple[Set[int], Set[int], Optional[float]] = (set(), set(), None)
+        interlock_turn = 0
+        last_interlock_m = -99
+        ai_interlock_count = 0
+        ai_live_hist_p1: List[int] = []
+        ai_live_hist_p2: List[int] = []
+        last_p1_state: Tuple[Set[int], Optional[float]] = (set(), None)
+        last_p2_state: Tuple[Set[int], Optional[float]] = (set(), None)
         pre_drop_measures: Set[int] = {
             int(dm) - 1 for dm in (drop_measures or []) if 2 <= int(dm) < eff_measures
         }
+
+        def _update_last_states(t1: Set[int], t2: Set[int], b_cur: float) -> None:
+            nonlocal last_p1_state, last_p2_state
+            if t1:
+                last_p1_state = (t1, b_cur)
+            if t2:
+                last_p2_state = (t2, b_cur)
+
+        def _append_live_ai_hist(b_key: float) -> None:
+            if coop_adv is None:
+                return
+            ai_live_hist_p1.append(cls._row_to_coop_token(p1_map.get(b_key, {})))
+            ai_live_hist_p2.append(cls._row_to_coop_token(p2_map.get(b_key, {})))
+            if len(ai_live_hist_p1) > 64:
+                del ai_live_hist_p1[:-64]
+                del ai_live_hist_p2[:-64]
 
         for m in range(eff_measures):
             p_idx_loc = m // 4
             style_loc = phrase_style.get(p_idx_loc, "POINT_MIRROR")
             m_role = measure_roles[m] if m < len(measure_roles) else "NORMAL"
+            m_beats = beats_by_measure.get(m, [])
 
-            # HOLD NGHỈ ĐỘT PHÁ TRƯỚC CÚ DROP (Pre-Drop Breakthrough Hold chuẩn Andamiro):
-            # Tại khuôn ngay trước mỗi cú Drop lớn, cả 2 người cùng giữ 1 cây Hold đồng thanh 2.5-3.0 beat
-            # rồi nhả chân nghỉ lấy đà 1.0 beat sát vạch Drop -> cảm giác bùng nổ đột phá cực đã!
             if (
                 m in pre_drop_measures
                 and m not in swap_windows
@@ -1090,11 +1323,14 @@ class CoopX2Builder:
                 and not active_p2_lanes
                 and not any(hb < (m + 1) * 4.0 - 1e-6 and tb >= (m + 1) * 4.0 - 1e-6 for hb, tb, _ in hold_spans)
             ):
-                prev_p1_lns, prev_p2_lns, prev_tap_b = last_tap_state
+                prev_tap_b = max(
+                    [tb for tb in (last_p1_state[1], last_p2_state[1]) if tb is not None],
+                    default=None,
+                )
                 hold_start = float(m * 4.0)
                 if prev_tap_b is not None and (hold_start - prev_tap_b) <= 0.50:
                     hold_start = round(hold_start + 0.5, 4)
-                hold_end = round(float(m * 4.0) + 3.0, 4)  # Thả chân ở beat 3.0 -> chừa 1.0 beat nghỉ thở trước Drop!
+                hold_end = round(float(m * 4.0) + 3.0, 4)
                 if hold_end - hold_start >= 1.5:
                     p1_hold_ln = 7 if cur_p1_right else 2
                     p2_hold_ln = 2 if cur_p1_right else 7
@@ -1102,74 +1338,36 @@ class CoopX2Builder:
                     p1_map[hold_end] = {p1_hold_ln: "3"}
                     p2_map[hold_start] = {p2_hold_ln: "2"}
                     p2_map[hold_end] = {p2_hold_ln: "3"}
-                    last_tap_state = ({p1_hold_ln}, {p2_hold_ln}, hold_start)
+                    _append_live_ai_hist(hold_start)
+                    _update_last_states({p1_hold_ln}, {p2_hold_ln}, hold_start)
                     measures_on_side += 1
                     continue
 
-            # QUY TẮC CO-OP CHUẨN ANDAMIRO:
-            # - Đoạn nhạc nghỉ / lắng / dạo / hạ nhiệt (REST, WARMUP, BREAKDOWN, COOLDOWN):
-            #   --> TIẾP SỨC (RELAY): P1 và P2 đổi vai luân phiên mỗi 2 khuôn nhạc!
-            #       + Trong REST / BREAKDOWN: người nghỉ thả lỏng 100% để hồi thể lực.
-            #       + Trong WARMUP / COOLDOWN: người còn lại có thể giữ 1 cây Anchor Hold 2-beat đầu câu 2 khuôn (đứng trụ) rồi nghỉ.
-            # - Đoạn tăng tốc / cao trào (RAMP, CLIMAX, NORMAL):
-            #   --> CẢ 2 NGƯỜI CÙNG NHẢY (UNISON / X_MIRROR đối xứng gương / POINT_MIRROR đối xứng tâm), 0 va chạm!
-            if m_role in ("REST", "WARMUP", "BREAKDOWN", "COOLDOWN"):
-                relay_turn = (m // 2) % 2
-                eff_style = "RELAY_P1" if relay_turn == 0 else "RELAY_P2"
+            # Keep both players actively dancing across calm/breakdown sections via Asymmetric Duet and Call-and-Response
+            if m_role in ("WARMUP", "COOLDOWN"):
+                duet_turn = (m // 2) % 2
+                eff_style = "ASYM_DUET_P1" if duet_turn == 0 else "ASYM_DUET_P2"
+            elif m_role == "BREAKDOWN":
+                eff_style = "CALL_RESPONSE" if (m % 2 == 0) else ("ASYM_DUET_P1" if (m // 2) % 2 == 0 else "ASYM_DUET_P2")
+            elif m_role == "REST":
+                eff_style = "CALL_RESPONSE"
             else:
                 eff_style = style_loc if style_loc in ("POINT_MIRROR", "X_MIRROR", "UNISON") else "POINT_MIRROR"
-            m_beats = beats_by_measure.get(m, [])
-
-            # Anchor Hold tĩnh cho người đang nghỉ ở đầu chu kỳ 2 khuôn nghỉ (WARMUP / COOLDOWN / BREAKDOWN)
-            # -> đảm bảo khi 1 người đang chơi, người còn lại luôn có nút Hold dài đứng yên đúng chất Co-op x2!
-            if (
-                m_role in ("WARMUP", "COOLDOWN", "BREAKDOWN")
-                and (m % 2 == 0)
-                and m_beats
-                and not active_single_map
-                and (m not in swap_windows)
-            ):
-                prev_p1_lns, prev_p2_lns, prev_tap_b = last_tap_state
-                anchor_start = float(m * 4.0)
-                if prev_tap_b is not None and (anchor_start - prev_tap_b) <= 0.50:
-                    anchor_start = round(anchor_start + 1.0, 4)
-                # Khóa chặt anchor_end nằm gọn trong khuôn m (cách đầu khuôn m+1 ít nhất 0.5 beat)
-                # để không bao giờ bị ghi đè mất đuôi '3' sang khuôn kế tiếp!
-                anchor_end = min(
-                    round(anchor_start + (2.5 if m_role == "BREAKDOWN" else 2.0), 4),
-                    round(float(m * 4.0) + 3.5, 4),
-                )
-                if anchor_end - anchor_start >= 1.5:
-                    if eff_style == "RELAY_P1" and not active_p2_lanes:
-                        anchor_ln = coop_ai_hold_lane_l.get(m, 2) if cur_p1_right else coop_ai_hold_lane_r.get(m, 7)
-                        if cur_p1_right and not (0 <= anchor_ln <= 4):
-                            anchor_ln = 2
-                        elif (not cur_p1_right) and not (5 <= anchor_ln <= 9):
-                            anchor_ln = 7
-                        if anchor_start not in p2_map and anchor_end not in p2_map:
-                            p2_map[anchor_start] = {anchor_ln: "2"}
-                            p2_map[anchor_end] = {anchor_ln: "3"}
-                    elif eff_style == "RELAY_P2" and not active_p1_lanes:
-                        anchor_ln = coop_ai_hold_lane_r.get(m, 7) if cur_p1_right else coop_ai_hold_lane_l.get(m, 2)
-                        if cur_p1_right and not (5 <= anchor_ln <= 9):
-                            anchor_ln = 7
-                        elif (not cur_p1_right) and not (0 <= anchor_ln <= 4):
-                            anchor_ln = 2
-                        if anchor_start not in p1_map and anchor_end not in p1_map:
-                            p1_map[anchor_start] = {anchor_ln: "2"}
-                            p1_map[anchor_end] = {anchor_ln: "3"}
 
             if m in swap_windows:
                 _, w_s, w_e, bridge_beats = swap_windows[m]
-                # Emit các nốt trước w_s (nếu là half-measure swap)
                 for b in m_beats:
                     if b < w_s - 1e-6:
                         t1, t2 = _emit_row(b, str(single_event_map[b]), cur_p1_right, eff_style)
-                        if t1 or t2:
-                            last_tap_state = (t1, t2, b)
+                        _append_live_ai_hist(b)
+                        _update_last_states(t1, t2, b)
 
-                prev_p1, prev_p2, prev_b = last_tap_state
-                dt_prev = (bridge_beats[0] - prev_b) if prev_b is not None else 99.0
+                prev_p1, prev_b1 = last_p1_state
+                prev_p2, prev_b2 = last_p2_state
+                dt_prev = min(
+                    (bridge_beats[0] - prev_b1) if prev_b1 is not None else 99.0,
+                    (bridge_beats[0] - prev_b2) if prev_b2 is not None else 99.0,
+                )
                 next_style_after = phrase_style.get(int(w_e // 4.0) // 4, "UNISON")
                 next_p1, next_p2, next_b = _preview_next_tap(w_e, not cur_p1_right, next_style_after)
                 dt_next = (next_b - bridge_beats[-1]) if next_b is not None else 99.0
@@ -1188,24 +1386,101 @@ class CoopX2Builder:
                 for step_idx, b_step in enumerate(bridge_beats):
                     p1_map.setdefault(b_step, {})[p1_path[step_idx]] = "1"
                     p2_map.setdefault(b_step, {})[p2_path[step_idx]] = "1"
-                last_tap_state = ({p1_path[-1]}, {p2_path[-1]}, bridge_beats[-1])
+                    _append_live_ai_hist(b_step)
+                _update_last_states({p1_path[-1]}, {p2_path[-1]}, bridge_beats[-1])
                 cur_p1_right = not cur_p1_right
                 measures_on_side = 0
 
                 for b in m_beats:
                     if b >= w_e - 1e-6:
                         t1, t2 = _emit_row(b, str(single_event_map[b]), cur_p1_right, eff_style)
-                        if t1 or t2:
-                            last_tap_state = (t1, t2, b)
+                        _append_live_ai_hist(b)
+                        _update_last_states(t1, t2, b)
                 continue
 
-            # Emit toàn bộ nốt 5-panel gốc trong khuôn m
+            # Dual-active 10-panel Upper/Lower rail interlocking powered by Co-op Transformer + 2D Viterbi DP
+            m_s_b, m_e_b = m * 4.0, (m + 1) * 4.0
+            want_interlock = (
+                m >= 4
+                and m < eff_measures - 2
+                and m_role in ("NORMAL", "RAMP", "CLIMAX")
+                and (m % 4 in (1, 2))
+                and (m - last_interlock_m >= (6 if is_kpop_casual else 5))
+                and not active_single_map
+                and not active_p1_lanes
+                and not active_p2_lanes
+                and len(m_beats) >= 4
+                and len(m_beats) <= 16
+                and not any(hb < m_e_b - 1e-6 and tb >= m_s_b - 1e-6 for hb, tb, _ in hold_spans)
+            )
+            if want_interlock:
+                all_single_taps_m = all(
+                    len(str(single_event_map[bb])) == 5
+                    and str(single_event_map[bb]).count("1") == 1
+                    and "2" not in str(single_event_map[bb])
+                    and "3" not in str(single_event_map[bb])
+                    for bb in m_beats
+                )
+                if all_single_taps_m:
+                    prev_p1_i, prev_b1_i = last_p1_state
+                    prev_p2_i, prev_b2_i = last_p2_state
+                    next_style_i = phrase_style.get((m + 1) // 4, "POINT_MIRROR")
+                    next_p1_i, next_p2_i, next_b_i = _preview_next_tap(m_e_b, cur_p1_right, next_style_i)
+
+                    ai_step_lps: Optional[List[Optional[Tuple[np.ndarray, np.ndarray]]]] = None
+                    if coop_adv is not None and coop_c_feats is not None:
+                        ai_step_lps = []
+                        tmp_h1 = list(ai_live_hist_p1)
+                        tmp_h2 = list(ai_live_hist_p2)
+                        for bb in m_beats:
+                            b_idx = beat_to_idx.get(bb)
+                            res_step = (
+                                coop_adv.predict_next_pair_logprobs(tmp_h1, tmp_h2, coop_c_feats, b_idx)
+                                if b_idx is not None else None
+                            )
+                            ai_step_lps.append(res_step)
+                            if res_step is not None:
+                                tmp_h1.append(int(np.argmax(res_step[0])))
+                                tmp_h2.append(int(np.argmax(res_step[1])))
+                            else:
+                                tmp_h1.append(0)
+                                tmp_h2.append(0)
+
+                    interlock_res = cls._solve_ai_interlock_segment(
+                        seg_beats=m_beats,
+                        prev_p1=prev_p1_i,
+                        prev_p2=prev_p2_i,
+                        prev_beat_p1=prev_b1_i,
+                        prev_beat_p2=prev_b2_i,
+                        next_p1=next_p1_i,
+                        next_p2=next_p2_i,
+                        next_beat=next_b_i,
+                        p1_start_right=cur_p1_right,
+                        p1_upper=(interlock_turn % 2 == 0),
+                        ai_step_logprobs=ai_step_lps,
+                    )
+                    if interlock_res is not None:
+                        for bb, (ip1, ip2) in zip(m_beats, interlock_res):
+                            p1_map[bb] = {ip1: "1"}
+                            p2_map[bb] = {ip2: "1"}
+                            _append_live_ai_hist(bb)
+                        _update_last_states({interlock_res[-1][0]}, {interlock_res[-1][1]}, m_beats[-1])
+                        measures_on_side += 1
+                        interlock_turn += 1
+                        last_interlock_m = m
+                        ai_interlock_count += 1
+                        continue
+
             pre_bridge_states: Dict[float, Tuple[Set[int], Set[int], Optional[float]]] = {}
             for b in m_beats:
-                pre_bridge_states[b] = last_tap_state
+                b_ref = max(
+                    [tb for tb in (last_p1_state[1], last_p2_state[1]) if tb is not None],
+                    default=None,
+                )
+                pre_bridge_states[b] = (last_p1_state[0], last_p2_state[0], b_ref)
                 t1, t2 = _emit_row(b, str(single_event_map[b]), cur_p1_right, eff_style)
-                if t1 or t2:
-                    last_tap_state = (t1, t2, b)
+                _append_live_ai_hist(b)
+                _update_last_states(t1, t2, b)
 
             measures_on_side += 1
 
@@ -1266,12 +1541,11 @@ class CoopX2Builder:
                                 np1_ln, np2_ln = bridge_res[k_idx]
                                 p1_map[b_step] = {np1_ln: "1"}
                                 p2_map[b_step] = {np2_ln: "1"}
-                            last_tap_state = ({bridge_res[-1][0]}, {bridge_res[-1][1]}, bridge_beats[-1])
+                            _update_last_states({bridge_res[-1][0]}, {bridge_res[-1][1]}, bridge_beats[-1])
                             cur_p1_right = not cur_p1_right
                             measures_on_side = 0
                             seam_swap_idx += 1
 
-        # Đóng mọi hold còn sót (an toàn cả với hold đơn trong chế độ RELAY)
         if active_single_map:
             close_beat = max_beat + 1.0
             for lane, (p1_ln, p2_ln) in list(active_single_map.items()):
@@ -1281,6 +1555,8 @@ class CoopX2Builder:
                     p2_map.setdefault(close_beat, {})[p2_ln] = "3"
 
         cls._smooth_stamina_boundaries(p1_map, p2_map)
+        if log_fn and ai_interlock_count > 0:
+            log_fn(f"[CO-OP x2] Generated {ai_interlock_count} dual-active 10-panel interlock measures.")
 
         return p1_map, p2_map
 
