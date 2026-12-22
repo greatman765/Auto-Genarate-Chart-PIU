@@ -46,8 +46,12 @@ from src.genre_manager import (
 )
 from src.section_planner import MeasurePacingPlan
 from src.step_transformer import (
+    DOUBLE_HOLD_ID_TO_ROW as _AI_DHOLD_ID_TO_ROW,
+    DOUBLE_HOLD_TO_ID as _AI_DHOLD_TO_ID,
+    FEAT_DIM_V2 as _AI_FEAT_DIM_V2,
     PAIR_TO_ID as _AI_PAIR_TO_ID,
     PIUStepAdvisor,
+    TRIPLE_ID_TO_ROW as _AI_TRIPLE_ID_TO_ROW,
     build_event_feature_matrix as _build_ai_step_feats,
     row_to_single_token as _row_to_ai_tok,
 )
@@ -1239,6 +1243,7 @@ class DDCBeatSyncGenerator:
         skill_focus: str = "MIX",
         max_end_tick: Optional[int] = None,
         repeat_pair_measures: Optional[List[Tuple[int, float]]] = None,
+        brain_grid_probs: Optional[np.ndarray] = None,
     ) -> List[Dict[str, Any]]:
         """
         Gắn nhãn vai trò âm nhạc cho từng tick DDC đã chọn (tích hợp 5 nhóm kỹ năng Pump It Up RISE):
@@ -1749,11 +1754,11 @@ class DDCBeatSyncGenerator:
                         if picked_chains:
                             tick_set_sl = set(selected_ticks)
                             for c_idx, ch_tks in enumerate(picked_chains):
-                                # Ưu tiên chéo 2 bên trái-phải (01101 <-> 10110) và 2 bên (11100 -> 00111 -> 01101 -> 10110)
+                                # Ưu tiên đầy đủ 6 dáng 3-nút chuẩn PIU (chữ V 10101/01110 + chéo 01101/10110 + 2 bên 11100/00111!)
                                 seq_rows = (
-                                    ("10110", "01101", "10110", "01101")
+                                    ("10101", "01101", "10110", "01110")
                                     if (c_idx % 2 == 0)
-                                    else ("11100", "00111", "01101", "10110")
+                                    else ("11100", "00111", "10101", "01101")
                                 )
                                 # Gỡ sạch filler Hold/Tap lấn vào đúng cửa sổ cú đập 3 nút [tk0 .. tk_last]
                                 s_clr = ch_tks[0]
@@ -2033,6 +2038,9 @@ class DDCBeatSyncGenerator:
         events: List[Dict[str, Any]] = []
         jumps_used = 0
         last_jump_tick = -999
+        double_holds_used = 0
+        last_dhold_tick = -999
+        last_short_hold_tick = -999
         verse_min_jump_gap = 16 if selected_meter <= 13 else (12 if selected_meter <= 17 else 10)
         drop_min_jump_gap = (
             (6 if selected_meter <= 20 else 5) if (has_brk and n_sel_sk >= 2)
@@ -2056,6 +2064,16 @@ class DDCBeatSyncGenerator:
             if ddc_tick_grid is not None and tk < len(ddc_tick_grid):
                 s_end = min(len(ddc_tick_grid), tk + max(1, min(next_gap, 12)))
                 sust_v = float(np.mean(ddc_tick_grid[tk:s_end, 3]))
+            brain_hold_v = (
+                float(brain_grid_probs[tk, 1])
+                if (brain_grid_probs is not None and tk < len(brain_grid_probs) and brain_grid_probs.shape[1] >= 2)
+                else 0.0
+            )
+            brain_jump_v = (
+                float(brain_grid_probs[tk, 2])
+                if (brain_grid_probs is not None and tk < len(brain_grid_probs) and brain_grid_probs.shape[1] >= 3)
+                else 0.0
+            )
 
             is_drop_start = (
                 in_bar == 0
@@ -2129,7 +2147,43 @@ class DDCBeatSyncGenerator:
                 jumps_used += 1
                 last_jump_tick = tk
 
-            # 2. Long Hold ngân tự nhiên:
+            # 2a. Hold đôi 2 chân mở câu / trước Drop (02020 / 20002 kiểu I DON'T CARE, tối đa 3 lần/bài ở S15+!)
+            elif (
+                selected_meter >= 15
+                and double_holds_used < 3
+                and (tk - last_dhold_tick) >= 96
+                and next_gap >= 6
+                and in_bar in (0, 8)
+                and (m in pre_drop_hold_measures or (role in ("BREAKDOWN", "COOLDOWN") and (sust_v >= 0.28 or brain_hold_v >= 0.45)))
+            ):
+                end_tk_dh = tk + min(next_gap - 2, 8)
+                if max_end_tick is not None:
+                    end_tk_dh = min(end_tk_dh, max_end_tick - 1)
+                if end_tk_dh >= tk + 4:
+                    ev_type = "DOUBLE_HOLD"
+                    hold_end_tick = end_tk_dh
+                    double_holds_used += 1
+                    last_dhold_tick = tk
+
+            # 2b. Hold ngắn nhấn chữ trong câu nhạc (0.5–0.75 beat kiểu I DON'T CARE: ăn theo tiếng ngân/AndamiroBrain p_hold!)
+            elif (
+                selected_meter >= 14
+                and 3 <= next_gap <= 5
+                and (tk - last_short_hold_tick) >= 12
+                and in_bar in (0, 4, 8, 12)
+                and role not in ("REST", "ENDING")
+                and (sust_v >= 0.34 or brain_hold_v >= 0.48)
+                and not (is_drop_zone and (has_run or has_twist or has_drill) and not has_ln)
+            ):
+                end_tk_sh = tk + min(next_gap - 1, 3)
+                if max_end_tick is not None:
+                    end_tk_sh = min(end_tk_sh, max_end_tick - 1)
+                if end_tk_sh >= tk + 2:
+                    ev_type = "HOLD"
+                    hold_end_tick = end_tk_sh
+                    last_short_hold_tick = tk
+
+            # 2c. Long Hold ngân tự nhiên:
             #    - Ngoài Drop (Intro/Verse/Breakdown): giữ hành vi trung tính đồng đều nhau giữa mọi skill!
             #    - Trong Drop khi bật LONGNOTE: mở rộng Hold ngân mạnh (>= 4 ticks, sust >= 0.15)!
             #    - Lưu ý: ở S9–S16 các đoạn Hold-Long Stream đã được bật đẹp qua `imagination_walk_bars` (~30-40% bài),
@@ -2139,6 +2193,7 @@ class DDCBeatSyncGenerator:
                     next_gap >= (4 if (is_drop_zone and has_ln) else 6)
                     and (
                         sust_v >= ((0.15 if (is_drop_zone and has_ln) else 0.22) * ann_hold_sust_scale)
+                        or brain_hold_v >= 0.45
                         or role in ("BREAKDOWN", "REST", "WARMUP", "COOLDOWN", "ENDING")
                         or m in pre_drop_hold_measures
                     )
@@ -2147,7 +2202,7 @@ class DDCBeatSyncGenerator:
                     not is_drop_zone
                     and next_gap >= 4
                     and in_bar in (0, 8)
-                    and sust_v >= 0.25
+                    and (sust_v >= 0.25 or brain_hold_v >= 0.48)
                     and (m % 4 == 3)
                 )
             ):
@@ -2167,8 +2222,8 @@ class DDCBeatSyncGenerator:
                 and jumps_used < cur_max_jumps
                 and (tk - last_jump_tick) >= cur_min_jgap
                 and (in_bar % 4 == 0 or (selected_meter >= 16 and in_bar % 2 == 0))
-                and prob >= cur_p_hi
-                and (bass_v >= (0.32 if (is_drop_zone and has_brk) else 0.45) or high_v >= 0.52)
+                and (prob >= cur_p_hi or (brain_jump_v >= 0.48 and in_bar % 4 == 0 and prob >= cur_p_hi * 0.85))
+                and (bass_v >= (0.32 if (is_drop_zone and has_brk) else 0.45) or high_v >= 0.52 or brain_jump_v >= 0.48)
                 and role not in ("BREAKDOWN", "REST")
                 and (
                     (prev_gap >= 2 and next_gap >= 2)
@@ -2320,6 +2375,7 @@ class DDCBeatSyncGenerator:
         skill_focus: str = "MIX",
         repeat_pair_measures: Optional[List[Tuple[int, float]]] = None,
         measure_musical_ctx: Optional[List[Dict[str, Any]]] = None,
+        brain_grid_probs: Optional[np.ndarray] = None,
         log_fn: Optional[Callable[[str], None]] = None,
         progress_cb: Optional[Callable[[int], None]] = None,
     ) -> Tuple[Dict[float, str], List[FootTraceEvent], Dict[int, MeasurePacingPlan], Dict[str, int], Dict[str, Any]]:
@@ -2433,19 +2489,22 @@ class DDCBeatSyncGenerator:
             skill_focus=sf_key,
             max_end_tick=max_safe_tick,
             repeat_pair_measures=repeat_pair_measures,
+            brain_grid_probs=brain_grid_probs,
         )
 
-        # Nạp Stepmaker Transformer 5 nút (đã train từ 4.359 chart chính hãng Andamiro trên Colab) nếu có sẵn trong assets/models/
+        # Nạp Stepmaker Transformer 5 nút (ưu tiên bản V2 36-token Musical nếu đã train trên Colab, fallback mượt về V1 26-token)
+        # Luôn trích xuất đủ 22 đặc trưng (gồm sim_prev1/sim_prev2 sắc âm lặp & sustain_span) để phục vụ cảm nhạc Nấc 1 + Nấc 2!
         step_advisor = PIUStepAdvisor(ctx_len=48)
         ai_feats_mat: Optional[np.ndarray] = None
         ai_tok_hist: List[int] = []
-        if step_advisor.is_ready and raw_events:
+        if raw_events:
             try:
                 ai_feats_mat = _build_ai_step_feats(
-                    [float(e["beat"]) for e in raw_events], timing_map, audio_path, selected_meter
+                    [float(e["beat"]) for e in raw_events], timing_map, audio_path, selected_meter, feat_dim=_AI_FEAT_DIM_V2
                 )
-                if log_fn:
-                    log_fn("[STEPMAKER AI] Đã nạp Stepmaker Transformer 5 nút (Top-3 89.1% Andamiro) dẫn đường biên đạo + khóa 0% lỗi chân!")
+                if step_advisor.is_ready and log_fn:
+                    ver_lbl = "V2 Musical 36-token (Triple+DoubleHold+Repeat)" if step_advisor.is_v2 else "V1 26-token (Top-3 89.1% Andamiro)"
+                    log_fn(f"[STEPMAKER AI] Đã nạp Stepmaker Transformer 5 nút {ver_lbl} dẫn đường biên đạo + khóa 0% lỗi chân!")
             except Exception:
                 ai_feats_mat = None
 
@@ -2512,6 +2571,12 @@ class DDCBeatSyncGenerator:
                 log_fn(f"[BPM BAND] {gen_min_bpm:.1f} BPM -> {gen_bpm_policy['badge']} (cap_16={cap_16})")
         consec_16_singles = 0
         last_single_tick = -999
+        last_triple_emitted_tick = -999
+        triple_emitted_cnt = 0
+        max_triples_allowed = max(10, int(round(len(raw_events) * 0.032)))
+        double_hold_rot = 0
+        consec_same_lane = 0
+        last_repeat_chain_lane = -1
 
         def _flush_tails_up_to(limit_tick: int) -> None:
             nonlocal state, prev_active, consec_16_singles, last_under_hold_was_bracket, last_under_hold_bracket_pair
@@ -2577,10 +2642,14 @@ class DDCBeatSyncGenerator:
             # Đóng sạch mọi Hold Tail đã đến hạn TRƯỚC tick hiện tại
             _flush_tails_up_to(tk - 1)
 
-            # Đồng bộ lịch sử token đã commit cho Stepmaker Transformer & dự đoán phân bố 26 lớp bước kế tiếp
+            # Đồng bộ lịch sử token đã commit cho Stepmaker Transformer & dự đoán phân bố bước kế tiếp (V1 26 lớp hoặc V2 36 lớp)
             ai_logp: Optional[np.ndarray] = None
+            sim_prev1_v = float(ai_feats_mat[ev_idx, 16]) if (ai_feats_mat is not None and ai_feats_mat.shape[1] >= 18) else 0.0
+            sim_prev2_v = float(ai_feats_mat[ev_idx, 17]) if (ai_feats_mat is not None and ai_feats_mat.shape[1] >= 18) else 0.0
             if ai_feats_mat is not None and step_advisor.is_ready:
-                ai_logp = step_advisor.predict_next_logprobs(ai_tok_hist, ai_feats_mat, ev_idx)
+                ai_logp = step_advisor.predict_next_logprobs(
+                    ai_tok_hist, ai_feats_mat, ev_idx, active_hold_now=bool(state.active_holds)
+                )
 
             # --- 0. XỬ LÝ ĐI CHÂN CHÉO CHÂN CÂY HOLD NỐI ĐUÔI (CROSSOVER HOLD-WALK, gộp Tail '3' + Head '2' chung hàng!) ---
             if ev_type == "HOLD_WALK" and ev.get("hw_info") is not None:
@@ -2830,10 +2899,30 @@ class DDCBeatSyncGenerator:
                 consec_16_singles = 0
                 continue
 
-            # --- A00. XỬ LÝ TRIPLE-BRACKET DROP SLAM (3 nút chụm chân 01101/10110 & Trái-Phải đúng đỉnh ĐÙNG-ĐÙNG-ĐÙNG!) ---
+            # --- A00. XỬ LÝ TRIPLE-BRACKET DROP SLAM (6 dáng 3 nút chụm chân: 10101/01110/01101/10110/11100/00111!) ---
+            # Nguồn kích hoạt: (1) acoustic peak-driven `triple_slam_map` HOẶC (2) Stepmaker V2 Transformer dự đoán mạnh token 26..31!
             chosen_ok = False
             tr_row = ev.get("triple_row")
-            if ev_type == "TRIPLE_SLAM" and tr_row:
+            if (
+                tr_row is None
+                and step_advisor.is_v2
+                and ai_logp is not None
+                and len(ai_logp) >= 32
+                and selected_meter >= 16
+                and not state.active_holds
+                and ev_type in ("TAP", "JUMP", "BRACKET")
+                and role in ("CLIMAX", "PRE_DROP", "RAMP")
+                and bass_v >= 0.55
+                and (tk - last_triple_emitted_tick) >= 4
+                and triple_emitted_cnt < max_triples_allowed
+            ):
+                tr_probs = np.exp(ai_logp[26:32])
+                best_tr_off = int(np.argmax(tr_probs))
+                if float(tr_probs[best_tr_off]) >= 0.22 or float(np.sum(tr_probs)) >= 0.34:
+                    tr_row = _AI_TRIPLE_ID_TO_ROW[26 + best_tr_off]
+                    ev_type = "TRIPLE_SLAM"
+
+            if ev_type == "TRIPLE_SLAM" and tr_row and (tk - last_triple_emitted_tick) >= 3 and triple_emitted_cnt < max_triples_allowed:
                 if pending_hold_tails:
                     _flush_tails_up_to(tk)
                 if beat not in event_map and not state.active_holds:
@@ -2860,10 +2949,70 @@ class DDCBeatSyncGenerator:
                         state = next_st
                         prev_active = None
                         last_lane = 2
+                        consec_same_lane = 0
                         consec_16_singles = 0
                         last_single_tick = -999
+                        last_triple_emitted_tick = tk
+                        triple_emitted_cnt += 1
                         pattern_usage["DDC_TripleDropSlam"] = pattern_usage.get("DDC_TripleDropSlam", 0) + 1
+                        _t_tr = _row_to_ai_tok(tr_row, step_advisor.vocab_size)
+                        if _t_tr is not None:
+                            ai_tok_hist.append(_t_tr)
                         chosen_ok = True
+
+            # --- A00b. XỬ LÝ DOUBLE HOLD 2 CHÂN MỞ CÂU (02020 / 20002 / 20020 / 02002 kiểu I DON'T CARE!) ---
+            if not chosen_ok and ev_type == "DOUBLE_HOLD" and ev.get("hold_end_tick") is not None and not state.active_holds:
+                dh_end_tk = int(ev["hold_end_tick"])
+                if max_safe_tick is not None:
+                    dh_end_tk = min(dh_end_tk, max_safe_tick - 1)
+                if dh_end_tk >= tk + 3 and beat not in event_map:
+                    dh_cands = ["02020", "20002", "20020", "02002"]
+                    # Xoay vòng dáng Hold đôi (ưu tiên 02020 2 đỏ & 20002 2 xanh) hoặc theo V2 Transformer nếu sẵn sàng
+                    if step_advisor.is_v2 and ai_logp is not None and len(ai_logp) >= 36:
+                        dh_cands.sort(key=lambda r_d: float(ai_logp[_AI_DHOLD_TO_ID[tuple(i for i, c in enumerate(r_d) if c == "2")]]), reverse=True)
+                    else:
+                        rot_s = double_hold_rot % 2
+                        dh_cands = dh_cands[rot_s:] + dh_cands[:rot_s]
+                    for row_dh in dh_cands:
+                        ok_dh, next_st, cost_dh, rsn_dh, l_dh, r_dh = FootSolver.solve_row_assignment(
+                            state, row_dh, beat, timing_map, selected_meter, False
+                        )
+                        if ok_dh and next_st is not None and l_dh and r_dh:
+                            event_map[beat] = row_dh
+                            for ln_d, ch_d in enumerate(row_dh):
+                                if ch_d == "2":
+                                    pending_hold_tails[ln_d] = dh_end_tk
+                            all_trace_events.append(FootTraceEvent(
+                                beat=beat,
+                                time_sec=cur_time,
+                                row=row_dh,
+                                left_assigned=l_dh,
+                                right_assigned=r_dh,
+                                active_holds=dict(next_st.active_holds),
+                                orientation_before=state.body_facing.value,
+                                orientation_after=next_st.body_facing.value,
+                                transition_cost=cost_dh,
+                                accumulated_load_after=next_st.load_tracker.accumulated_load,
+                                movement_family="DDC_HOLD",
+                                pattern_name="DDC_DoubleHold",
+                                notes_or_reasons=rsn_dh,
+                            ))
+                            state = next_st
+                            prev_active = None
+                            last_lane = r_dh[0]
+                            consec_same_lane = 0
+                            consec_16_singles = 0
+                            last_single_tick = -999
+                            double_hold_rot += 1
+                            hold_count_started += 1
+                            pattern_usage["DDC_DoubleHold"] = pattern_usage.get("DDC_DoubleHold", 0) + 1
+                            _t_dh = _row_to_ai_tok(row_dh, step_advisor.vocab_size)
+                            if _t_dh is not None:
+                                ai_tok_hist.append(_t_dh)
+                            chosen_ok = True
+                            break
+                if not chosen_ok:
+                    ev_type = "HOLD"
 
             # --- A0. XỬ LÝ HỆ MOTIF PHOENIX BOSS S18–S23 (DNA GGWANG - THE LAST REBELLION S23) ---
             px_info = ev.get("px_info")
@@ -3073,10 +3222,10 @@ class DDCBeatSyncGenerator:
                         ai_tok_hist.append(_t_jp)
                     chosen_ok = True
 
-            # --- A2. ĐẶC SẢN BRACKET TAP DƯỚI CÂY HOLD 1 NÚT (điểm nhấn tinh tế, tối đa 1 lần/khuôn để không bị lặp!) ---
+            # --- A2. ĐẶC SẢN BRACKET TAP DƯỚI CÂY HOLD 1 NÚT (kiểu I DON'T CARE: ↙ hold + ⏹+↘ bracket, tối đa 1 lần/khuôn!) ---
             drop_brk_active = is_drop_zone and has_brk
-            under_hold_min_m = 18 if drop_brk_active else 22
-            under_hold_mod = (m % 3 == 1) if drop_brk_active else (m % 4 == 1)
+            under_hold_min_m = 18 if (drop_brk_active or selected_meter >= 20) else 22
+            under_hold_mod = (m % 3 == 1 or bass_v >= 0.56) if (drop_brk_active or selected_meter >= 20) else (m % 4 == 1)
             if (
                 not chosen_ok
                 and role not in ("WARMUP", "ENDING")
@@ -3165,17 +3314,32 @@ class DDCBeatSyncGenerator:
                 is_ds, is_jk = self._is_ds_violation(prev_active, l_l, r_l, cur_time, state, selected_meter)
                 if is_ds:
                     continue
-                # Cấm Jack tốc độ quá nhanh; chỉ TRONG DROP khi bật DRILL & JACK mới bung mini-Jack 2 nốt dứt khoát (>= 0.285s, 0% DS!)
+                # Cấm Jack tốc độ quá nhanh; cho phép lặp ô có chủ đích (>= 0.285s, 0% DS, 0% Jack lỗi!) khi:
+                #   (a) DRILL & JACK trong Drop, HOẶC
+                #   (b) Âm thanh lặp cùng sắc âm rất rõ (sim_prev1 >= 0.88: "tằng-tằng-tằng" kiểu I DON'T CARE -> ↙↙↙ rồi đổi bên ↘↘↘!)
                 drop_drill_active = is_drop_zone and has_drill
                 drop_run_active = is_drop_zone and has_run
                 low_tech_jack_ok = (gen_band == BPMBandPolicy.LOW_TECH and is_drop_zone and selected_meter >= 18 and (is_mix or has_drill))
-                allow_safe_mini_jack = (
-                    bool(gen_bpm_policy["allow_mini_jack"])
-                    and (drop_drill_active or low_tech_jack_ok)
+                timbre_repeat_ok = (
+                    selected_meter >= 16
                     and not is_hold
+                    and not state.active_holds
+                    and phrase_motif != "DEEP_TWIST"
+                    and sim_prev1_v >= 0.88
                     and (tk - last_single_tick) >= 2
                     and (prev_active is None or (cur_time - prev_active[2]) >= 0.285)
-                    and not (len(recent_lanes) >= 2 and recent_lanes[-1] == lane and recent_lanes[-2] == lane)
+                    and consec_same_lane < 2
+                )
+                allow_safe_mini_jack = (
+                    (
+                        bool(gen_bpm_policy["allow_mini_jack"])
+                        and (drop_drill_active or low_tech_jack_ok)
+                        and not is_hold
+                        and (tk - last_single_tick) >= 2
+                        and (prev_active is None or (cur_time - prev_active[2]) >= 0.285)
+                        and not (len(recent_lanes) >= 2 and recent_lanes[-1] == lane and recent_lanes[-2] == lane)
+                    )
+                    or timbre_repeat_ok
                 )
                 if is_jk or (lane == last_lane and (tk - last_single_tick) <= 2 and not allow_safe_mini_jack):
                     continue
@@ -3194,12 +3358,17 @@ class DDCBeatSyncGenerator:
                         ai_w = 2.4
                     sc -= ai_w * float(ai_logp[ai_tid])
 
-                # 1. Phạt lặp chính nút vừa bước (riêng trong Drop có DRILL & JACK khuyến khích mini-Jack 2 nhịp trên Kick mạnh!)
+                # 1. Phạt lặp chính nút vừa bước — trừ khi đúng cú lặp sắc âm ("tằng-tằng-tằng" -> ↙↙↙ rồi đảo sang ↘↘↘!) hoặc mini-Jack trong Drill
                 if lane == last_lane:
-                    if allow_safe_mini_jack and bass_v >= 0.48 and int(ev["in_bar"]) % 4 == 0:
+                    if timbre_repeat_ok and (bass_v >= 0.42 or high_v >= 0.48 or sim_prev2_v >= 0.86):
+                        sc -= (1.55 if consec_same_lane == 0 else 1.25)
+                    elif allow_safe_mini_jack and bass_v >= 0.48 and int(ev["in_bar"]) % 4 == 0:
                         sc -= 1.35
                     else:
                         sc += 2.8
+                elif last_repeat_chain_lane >= 0 and lane == (4 - last_repeat_chain_lane) and sim_prev1_v >= 0.82:
+                    # Vừa đánh xong 2-3 phát cùng bên (vd ↙↙↙) -> thưởng đổi sang gương bên kia (↘↘↘) chuẩn I DON'T CARE!
+                    sc -= 1.85
 
                 # 2. Ánh xạ tần số lên bàn nhảy (Pitch & Energy Mapping):
                 #    Bass/Kick -> hàng dưới & tâm {0, 2, 4}; Vocal/Lead cao -> hàng trên {1, 3}
@@ -3389,7 +3558,7 @@ class DDCBeatSyncGenerator:
             _, lane, row_l, next_st, cost_l, rsn_l, l_l, r_l = candidates_lane[0]
 
             event_map[beat] = row_l
-            _t_sl = _row_to_ai_tok(row_l)
+            _t_sl = _row_to_ai_tok(row_l, step_advisor.vocab_size)
             if _t_sl is not None:
                 ai_tok_hist.append(_t_sl)
             fam = "DDC_HOLD" if is_hold else f"DDC_{phrase_motif}"
@@ -3422,12 +3591,19 @@ class DDCBeatSyncGenerator:
                 prev_active = None
 
             if lane != last_lane:
+                if consec_same_lane >= 1:
+                    last_repeat_chain_lane = last_lane
+                else:
+                    last_repeat_chain_lane = -1
+                consec_same_lane = 0
                 if lane == 4:
                     sweep_dir = -1
                 elif lane == 0:
                     sweep_dir = 1
                 else:
                     sweep_dir = 1 if lane > last_lane else -1
+            else:
+                consec_same_lane += 1
 
             prev_lane_before = last_lane
             last_lane = lane
@@ -3505,6 +3681,7 @@ class DDCBeatSyncGenerator:
         ddc_stats["bracket_stream_steps"] = pattern_usage.get("DDC_BracketStream", 0)
         ddc_stats["holds"] = (
             pattern_usage.get("DDC_Hold", 0)
+            + pattern_usage.get("DDC_DoubleHold", 0)
             + pattern_usage.get("DDC_ImaginationHold", 0)
             + pattern_usage.get("DDC_CrossoverHoldWalk", 0)
             + (pattern_usage.get("DDC_DualHoldBracket", 0) // 3)

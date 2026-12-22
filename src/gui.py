@@ -1032,11 +1032,11 @@ class PumpChartGenGUI:
             chart_mode = str(getattr(config, "chart_mode", "single") or "single").lower().strip()
             selected_meter = int(str(config.difficulty).split()[0].upper().replace("S", ""))
 
-            # Tự động nhân đôi BPM lưới cho các bài nền chậm (< 115 BPM ở S19-S20, < 125 BPM ở S21-S23)
+            # Tự động nhân đôi BPM lưới cho các bài nền chậm (< 115 BPM ở S20, < 125 BPM ở S21-S23)
             # để lưới 1/16 đạt đủ lực NPS chuẩn Boss (giữ nguyên đồng bộ 0ms & giữ nguyên thời lượng Intro tính bằng giây!).
             base_bpm_for_genre = float(final_bpm)
             effective_intro_cfg = float(config.intro_skip_beats)
-            half_bpm_thresh = 125.0 if selected_meter >= 21 else (115.0 if selected_meter >= 19 else 0.0)
+            half_bpm_thresh = 125.0 if selected_meter >= 21 else (115.0 if selected_meter >= 20 else 0.0)
             if chart_mode == "single" and half_bpm_thresh > 0.0 and 65.0 <= base_bpm_for_genre < half_bpm_thresh:
                 bpms_to_use = [(float(b_k) * 2.0, round(float(b_v) * 2.0, 3)) for b_k, b_v in bpms_to_use]
                 final_bpm = float(bpms_to_use[0][1])
@@ -1687,6 +1687,7 @@ class PumpChartGenGUI:
                         skill_focus=skill_focus_key,
                         repeat_pair_measures=repeat_pair_measures,
                         measure_musical_ctx=measure_musical_ctx,
+                        brain_grid_probs=ml_grid_probs,
                         log_fn=lambda s: self.msg_queue.put(("log", s)),
                         progress_cb=lambda p: self.msg_queue.put(("progress", p)),
                     )

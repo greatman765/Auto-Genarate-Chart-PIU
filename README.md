@@ -27,7 +27,7 @@ An internet connection is only needed while installing packages. After setup, ch
 
 ## Interface Options
 
-- Auto BPM: enabled by default, automatically detects accurate song tempo including vocal tracks. Turn it off if you want to enter a custom BPM manually. For high difficulties from S19 to S23 on slow or half-time tracks, the tool automatically doubles the chart BPM while keeping exact 0ms sync so note density matches the selected level.
+- Auto BPM: enabled by default, automatically detects accurate song tempo including vocal tracks. Turn it off if you want to enter a custom BPM manually. For high difficulties from S20 to S23 on slow or half-time tracks, the tool automatically doubles the chart BPM while keeping exact 0ms sync so note density matches the selected level.
 - Multi-BPM: off by default, turn on only for songs that genuinely change tempo mid-track.
 - Auto Offset: enabled by default, automatically locks note timing to the first kick beat.
 - Intro Beats: defaults to 16 beats and displays the equivalent length in seconds right next to the box. For songs where vocals start early, the tool automatically begins placing notes as soon as the singer starts instead of waiting for the full intro.
