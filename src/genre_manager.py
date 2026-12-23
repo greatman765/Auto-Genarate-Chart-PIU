@@ -67,33 +67,28 @@ class MusicGenreDetector:
         genre_id là 'KPOP_VOCAL' hoặc 'EXPLOSIVE_EDM'
         """
         if manual_override and manual_override in (MusicGenre.CHILL_SOFT, MusicGenre.KPOP_VOCAL, MusicGenre.EXPLOSIVE_EDM):
-            return manual_override, f"Người dùng chỉ định thủ công: {GENRE_DESCRIPTIONS.get(manual_override, manual_override)}"
+            return manual_override, f"Manual style override: {manual_override}"
 
         combined_text = f"{song_title} {artist}".lower()
 
         def _has_kw(kw: str) -> bool:
             return bool(re.search(rf"(?<![a-z0-9]){re.escape(kw)}(?![a-z0-9])", combined_text))
 
-        # 0. Nhận diện từ khóa Chill / Ballad / Acoustic (khớp nguyên từ, tránh nhầm 'rain' trong 'Brain Power'!)
         for kw in cls.CHILL_KEYWORDS:
             if _has_kw(kw):
-                return MusicGenre.CHILL_SOFT, f"Phát hiện từ khóa nhạc nhẹ / Chill: '{kw}'"
+                return MusicGenre.CHILL_SOFT, f"Matched Chill/Ballad keyword: '{kw}'"
 
-        # 1. Nhận diện chữ tiếng Hàn (Hangul: \uac00-\ud7a3) -> K-Pop 100%
         if re.search(r'[\uac00-\ud7a3]', f"{song_title} {artist}"):
-            return MusicGenre.KPOP_VOCAL, "Phát hiện ký tự tiếng Hàn (Hangul) trong tên bài hát / nghệ sĩ -> Chuẩn K-Pop Vocal"
+            return MusicGenre.KPOP_VOCAL, "Detected Hangul characters in title/artist -> K-Pop Vocal"
 
-        # 2. Nhận diện từ khóa EDM / Speedcore
         for kw in cls.EDM_KEYWORDS:
             if _has_kw(kw):
-                return MusicGenre.EXPLOSIVE_EDM, f"Phát hiện từ khóa nhạc bùng nổ / Boss song: '{kw}'"
+                return MusicGenre.EXPLOSIVE_EDM, f"Matched EDM/Boss keyword: '{kw}'"
 
-        # 3. Nhận diện từ khóa K-Pop / Pop / Vocal
         for kw in cls.KPOP_KEYWORDS:
             if _has_kw(kw):
-                return MusicGenre.KPOP_VOCAL, f"Phát hiện từ khóa K-Pop / Vocal: '{kw}'"
+                return MusicGenre.KPOP_VOCAL, f"Matched K-Pop/Vocal keyword: '{kw}'"
 
-        # 4. Phân tích qua Audio Features (HPSS Percussive Ratio + RMS + BPM) nếu không có từ khóa
         if audio_features is not None:
             rms_arr = getattr(audio_features, "rms_profile", None)
             mean_rms = float(np.mean(rms_arr)) if rms_arr is not None and len(rms_arr) > 0 else 0.5
@@ -102,19 +97,16 @@ class MusicGenreDetector:
             pr_arr = getattr(audio_features, "percussive_ratio_profile", None)
             mean_perc_ratio = float(np.mean(pr_arr)) if pr_arr is not None and len(pr_arr) > 0 else 0.5
 
-            # Nhạc giàu giai điệu/vocal nhưng trống cực nhẹ (HPSS perc_ratio < 0.33) -> Chill / Ballad / Nhẹ Nhàng
             if mean_perc_ratio < 0.33 and bpm < 148.0:
-                return MusicGenre.CHILL_SOFT, f"Phân tích HPSS giàu giai điệu, ít trống (tỷ lệ trống {mean_perc_ratio:.2f}, BPM {bpm:.1f}) -> Chill / Nhẹ Nhàng"
-            # Nhạc chậm & nhẹ (BPM < 132, năng lượng trống thấp) -> Chill / Nhẹ Nhàng
+                return MusicGenre.CHILL_SOFT, f"Melodic/low-percussion HPSS profile (perc_ratio={mean_perc_ratio:.2f}, BPM={bpm:.1f}) -> Chill / Soft"
             if bpm < 132.0 and (mean_rms < 0.42 or mean_perc < 0.35):
-                return MusicGenre.CHILL_SOFT, f"Nhịp chậm & êm (BPM {bpm:.1f}, RMS {mean_rms:.2f}) -> Chill / Nhẹ Nhàng"
-            # Nhạc BPM vừa phải (< 155 BPM) thường là Pop / K-Pop
+                return MusicGenre.CHILL_SOFT, f"Slow & soft energy profile (BPM={bpm:.1f}, RMS={mean_rms:.2f}) -> Chill / Soft"
             if bpm < 155.0 and mean_rms < 0.65:
-                return MusicGenre.KPOP_VOCAL, f"Tiết tấu Pop/Dance vừa phải (BPM {bpm:.1f} < 155, năng lượng êm) -> K-Pop / Pop Vocal"
+                return MusicGenre.KPOP_VOCAL, f"Moderate Pop/Dance tempo (BPM={bpm:.1f} < 155) -> K-Pop / Pop Vocal"
             elif bpm >= 170.0:
-                return MusicGenre.EXPLOSIVE_EDM, f"Tiết tấu tốc độ cao (BPM {bpm:.1f} >= 170) -> Nhạc Bùng Nổ / EDM"
+                return MusicGenre.EXPLOSIVE_EDM, f"High-tempo track (BPM={bpm:.1f} >= 170) -> EDM / Hardcore"
 
-        return MusicGenre.EXPLOSIVE_EDM, "Mặc định phong cách Bùng Nổ / EDM"
+        return MusicGenre.EXPLOSIVE_EDM, "Default style: EDM / Hardcore"
 
     @classmethod
     def is_stamina_boss_song(
@@ -674,7 +666,7 @@ class BPMBandPolicy:
             bracket_dens_mult = 1.24
             allow_mini_jack = True
             hold_sust_scale = 1.02
-            badge = f"LOW_TECH (<146 BPM -> Twist sâu 1/16 + Bracket dày)"
+            badge = "LOW_TECH (<146 BPM -> Deep 1/16 Twists + Heavy Brackets)"
         elif band == cls.MID_ARCADE:
             # 146–175 BPM: dải chuẩn vàng Arcade -> cân bằng Twist, Staircase 5 nút, Hold-Walk & Stream 1/16 dài
             nps_scale = 1.00
@@ -687,7 +679,7 @@ class BPMBandPolicy:
             bracket_dens_mult = 1.02
             allow_mini_jack = True
             hold_sust_scale = 1.00
-            badge = f"MID_ARCADE (146-175 BPM -> Chuẩn Arcade 5 nút + Twist & Stream)"
+            badge = "MID_ARCADE (146-175 BPM -> Balanced 5-Panel Twist & Stream)"
         elif band == cls.HIGH_BOSS:
             # 176–208 BPM: 1/16 gắt (72-85ms) -> khóa người hướng thẳng trên 1/16, giảm 1/16 ở S13-15, dồn Bracket-Stream ở S20+
             nps_scale = 0.94 if m >= 21 else (0.96 if m >= 16 else 0.98)
@@ -700,7 +692,7 @@ class BPMBandPolicy:
             bracket_dens_mult = 1.08
             allow_mini_jack = True
             hold_sust_scale = 0.90
-            badge = f"HIGH_BOSS (176-208 BPM -> Khóa thẳng 1/16 + Bracket-Stream & Pivot Drill)"
+            badge = "HIGH_BOSS (176-208 BPM -> Forward 1/16 Streams + Bracket/Pivot Drill)"
         else:
             # >= 209 BPM (HYPER_SPEED): 1/16 <= 70ms -> cấm 1/16 ở S8-S14 (0% trong 4.783 chart thật!), Verse về 1/8 Groove,
             # cấm Twist trên 1/16, cấm Mini-Jack, hạ Bracket Drill/Stream về 1/8 + tăng Hold hồi sức chống spam quá sức!
@@ -714,7 +706,7 @@ class BPMBandPolicy:
             bracket_dens_mult = 1.12
             allow_mini_jack = False
             hold_sust_scale = 0.82
-            badge = f"HYPER_SPEED (>=209 BPM -> Groove 1/8 + Burst 1/16 thẳng gọn + Hold hồi sức)"
+            badge = "HYPER_SPEED (>=209 BPM -> 1/8 Groove + Clean 1/16 Bursts + Recovery Holds)"
 
         return {
             "band": band,

@@ -8,7 +8,7 @@ Automatic Pump It Up ssc chart generator from MP3, OGG, and WAV audio files. Run
 
 - Windows 10 or 11
 - Python 3.10 or newer, make sure to check Add Python to PATH during installation
-- Required Python packages: numpy, scipy, librosa, soundfile, requests, torch
+- Required Python packages: numpy, scipy, librosa, soundfile, requests, torch, torchaudio
 
 Install the dependencies once by opening Command Prompt or PowerShell inside the tool folder and running:
 
@@ -35,6 +35,7 @@ An internet connection is only needed while installing packages. After setup, ch
 - Style: defaults to automatic genre detection. Switch to EDM if you want denser and heavier charts.
 - Beat Sync: defaults to DDC Neural Beat-Sync, which listens directly to the audio spectrum to match drums, vocals, rests, and drops. Keep this as default for most songs. Andamiro Pattern is an alternative mode built from classic arcade pattern blocks.
 - Gimmick: defaults to Standard Andamiro with light arcade-style speed and visual effects. Choose Off for a clean chart with no gimmicks.
+- Audio Listen: choose Fast (default) for quick harmonic and percussive audio analysis in a couple of seconds, or Deep to separate the track into drums, bass, vocals, and accompaniment before charting for stronger musical accuracy. Deep takes longer on CPU, and the first Deep run downloads the stem separator once and caches it locally for offline use.
 - Beat Bounce: off by default. When enabled, standard gimmicks are disabled and the screen bounces lightly on strong bass and kick hits with 0ms sync drift.
 - Speed Shift: off by default. Adds short slowdowns or speedups matching quiet and intense sections of the music.
 - Marathon: off by default, available only in Andamiro Single mode. Generates continuous stamina runs with crossover hold-walk sections during rests.

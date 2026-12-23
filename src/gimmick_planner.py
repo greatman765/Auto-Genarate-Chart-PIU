@@ -568,6 +568,9 @@ class GimmickPlanner:
         target_meter: int = 16,
         ddc_tick_grid: Optional[Any] = None,
         enable_speed_shift: bool = False,
+        v3_impact_probs: Optional[Any] = None,
+        v3_tri3_probs: Optional[Any] = None,
+        stem_grid: Optional[Any] = None,
     ) -> VisualScrollGimmickResult:
         """
         Lập kế hoạch Gimmick toàn diện chuẩn Andamiro / PumpSanity 0.95.2:
@@ -621,7 +624,7 @@ class GimmickPlanner:
                 rms_dict=rms_dict,
             )
             result.summary_messages.append(
-                f"[SPEED SHIFT] Đổi tốc độ bám đúng nhịp nhạc {lo_bpm:.0f}–{hi_bpm:.0f} BPM ({n_sh} mốc #SPEEDS sạch, 0ms lệch nhạc, giữ 1.00x trên 1/16)."
+                f"[SPEED SHIFT] Dynamic speed shifts synced to music {lo_bpm:.0f}-{hi_bpm:.0f} BPM ({n_sh} #SPEEDS entries, 0ms drift, 1.00x on 1/16 streams)."
             )
             result.scrolls_entries = [(0.0, 1.0)]
             timing_map.raw_tags["SCROLLS"] = "0.000000=1.000000"
@@ -639,50 +642,78 @@ class GimmickPlanner:
         # 0% Slow, 0% Freeze, 0% Vanish/Appear/Fake/Attack, 0ms lệch nhạc, đọc cực rõ cả ở S23!
         # ==================================================================
         if lv == "BEAT_PULSE":
-            # 1. Xác định các vạch 1/16 có nốt thật để đồng bộ giật đúng cú đánh
+            # 1. Collect note ticks, 2-panel chords/double-holds, and 3-panel drop slams from chart measures
             note_ticks: set = set()
+            chord_ticks: set = set()
+            triple_ticks: set = set()
             if measures:
                 for m_i, rows in enumerate(measures):
                     nr = max(1, len(rows))
                     for r_i, row in enumerate(rows):
                         toks = cls._tokenize_row(row)
-                        if any((t[1] if (t.startswith("{") and len(t) >= 4) else t) in ("1", "2") for t in toks):
+                        n_act = sum(
+                            1 for t in toks
+                            if (t[1] if (t.startswith("{") and len(t) >= 4) else t) in ("1", "2")
+                        )
+                        if n_act >= 1:
                             tk = int(round((m_i * 4.0 + (4.0 * r_i / nr)) * 4.0))
                             note_ticks.add(tk)
+                            if n_act >= 3:
+                                triple_ticks.add(tk)
+                            elif n_act == 2:
+                                chord_ticks.add(tk)
 
-            # 2. Đọc đường lực Kick / Sub-bass thật từng vạch 1/16 từ ddc_tick_grid (hoặc fallback theo drive/rms)
+            # 2. Fuse acoustic bass/kick grid + Endgame 112D impact/triple3 probs + Deep Stem bass/drum stems
             has_grid = ddc_tick_grid is not None and hasattr(ddc_tick_grid, "shape") and len(ddc_tick_grid) > 0
-            def _tick_punch(tk_idx: int, m_i: int) -> Tuple[float, float]:
+            has_imp = v3_impact_probs is not None and len(v3_impact_probs) > 0
+            has_tri3 = v3_tri3_probs is not None and len(v3_tri3_probs) > 0
+            has_stem = stem_grid is not None and hasattr(stem_grid, "shape") and len(stem_grid) > 0
+
+            def _tick_punch(tk_idx: int, m_i: int) -> Tuple[float, float, float, float]:
                 if has_grid and 0 <= tk_idx < len(ddc_tick_grid):
                     on_v = float(ddc_tick_grid[tk_idx, 0])
                     bs_v = float(ddc_tick_grid[tk_idx, 1])
                     hi_v = float(ddc_tick_grid[tk_idx, 2])
-                    return (0.62 * bs_v + 0.28 * on_v + 0.10 * hi_v), bs_v
-                d_m = drives_dict.get(m_i, 0.5)
-                r_m = rms_dict.get(m_i, 0.5)
-                in_b = tk_idx % 16
-                q_w = 1.0 if in_b == 0 else (0.90 if in_b % 4 == 0 else 0.72)
-                p = (0.55 * d_m + 0.45 * r_m) * q_w
-                return p, p
+                    p_val = 0.62 * bs_v + 0.28 * on_v + 0.10 * hi_v
+                else:
+                    d_m = drives_dict.get(m_i, 0.5)
+                    r_m = rms_dict.get(m_i, 0.5)
+                    in_b = tk_idx % 16
+                    q_w = 1.0 if in_b == 0 else (0.90 if in_b % 4 == 0 else 0.72)
+                    p_val = (0.55 * d_m + 0.45 * r_m) * q_w
+                    bs_v = p_val
 
-            # Tính phân vị động theo đúng biên độ bass thực của bài hát
+                imp_v = float(v3_impact_probs[tk_idx]) if (has_imp and 0 <= tk_idx < len(v3_impact_probs)) else 0.0
+                tri_v = float(v3_tri3_probs[tk_idx]) if (has_tri3 and 0 <= tk_idx < len(v3_tri3_probs)) else 0.0
+                if has_stem and 0 <= tk_idx < len(stem_grid):
+                    st_drum = float(stem_grid[tk_idx, 0])
+                    st_bass = float(stem_grid[tk_idx, 1])
+                    bs_v = max(bs_v, st_bass)
+                    p_val = max(p_val, 0.62 * st_bass + 0.38 * st_drum)
+                if imp_v > 0.0 or tri_v > 0.0:
+                    p_val = max(p_val, 0.52 * p_val + 0.48 * imp_v + 0.35 * tri_v)
+                return min(1.25, p_val), bs_v, imp_v, tri_v
+
+            # Dynamic percentiles calibrated to actual track bass/impact amplitude
             sample_punches: List[float] = []
             for m_i in range(2, max(3, total_measures - 2)):
                 for in_b in (0, 4, 8, 12):
-                    pv, _ = _tick_punch(m_i * 16 + in_b, m_i)
+                    pv, _, _, _ = _tick_punch(m_i * 16 + in_b, m_i)
                     if pv > 0.05:
                         sample_punches.append(pv)
             sample_punches.sort()
+
             def _pct(vals: List[float], q: float, fallback: float) -> float:
                 if not vals:
                     return fallback
                 idx_q = min(len(vals) - 1, max(0, int(round((len(vals) - 1) * q))))
                 return vals[idx_q]
 
-            p48 = max(0.24, _pct(sample_punches, 0.48, 0.36))
-            p68 = max(0.34, _pct(sample_punches, 0.68, 0.50))
-            p82 = max(0.42, _pct(sample_punches, 0.82, 0.62))
-            p88 = max(0.48, _pct(sample_punches, 0.88, 0.70))
+            p45 = max(0.24, _pct(sample_punches, 0.45, 0.34))
+            p64 = max(0.36, _pct(sample_punches, 0.66, 0.50))
+            p78 = max(0.46, _pct(sample_punches, 0.80, 0.60))
+            p85 = max(0.56, _pct(sample_punches, 0.90, 0.72))
+            p93 = max(0.64, _pct(sample_punches, 0.94, 0.80))
 
             drop_set = set(drop_measures)
             pre_drop_set = {dm - 1 for dm in drop_measures if dm >= 3}
@@ -692,33 +723,32 @@ class GimmickPlanner:
             tier3_cnt = 0
             last_thump_beat = -99.0
 
-            def _apply_thump(b_hit: float, tier: int, bpm_sc: float) -> None:
+            def _apply_thump(b_hit: float, tier: int, bpm_sc: float, tight: bool = False) -> None:
                 nonlocal tier1_cnt, tier2_cnt, tier3_cnt, last_thump_beat
-                if b_hit < 0.25 or b_hit + 0.30 >= max_song_beat:
+                if b_hit < 0.25 or b_hit + 0.25 >= max_song_beat:
                     return
                 b0 = round(b_hit, 4)
-                b_mid = round(b_hit + 0.125, 4)
-                b_end = round(b_hit + 0.25, 4)
+                d_mid = 0.09375 if tight else 0.125
+                d_end = 0.1875 if tight else 0.25
+                b_mid = round(b_hit + d_mid, 4)
+                b_end = round(b_hit + d_end, 4)
                 if tier >= 3:
-                    # ĐÙNG MẠNH! (Drop Impact / Đỉnh Sub-bass): bật nảy rõ + thu về 1.00x cực gọn, giữ đọc rõ cả S23!
-                    scroll_map[b0] = round(1.0 + 0.56 * bpm_sc, 3)
-                    scroll_map[b_mid] = round(max(0.76, 1.0 - 0.22 * bpm_sc), 3)
+                    scroll_map[b0] = round(1.0 + 0.62 * bpm_sc, 3)
+                    scroll_map[b_mid] = round(max(0.72, 1.0 - 0.25 * bpm_sc), 3)
                     scroll_map[b_end] = 1.00
-                    speed_map[b0] = (round(1.0 + 0.32 * bpm_sc, 3), 0.0, 0)
-                    speed_map[round(b_hit + 0.0625, 4)] = (1.00, 0.22, 0)
+                    speed_map[b0] = (round(1.0 + 0.36 * bpm_sc, 3), 0.0, 0)
+                    speed_map[round(b_hit + 0.0625, 4)] = (1.00, 0.16 if tight else 0.22, 0)
                     tier3_cnt += 1
                 elif tier == 2:
-                    # ĐÙNG! (Kick chính trong Drop / điệp khúc sôi động)
-                    scroll_map[b0] = round(1.0 + 0.34 * bpm_sc, 3)
-                    scroll_map[b_mid] = round(max(0.84, 1.0 - 0.14 * bpm_sc), 3)
+                    scroll_map[b0] = round(1.0 + 0.38 * bpm_sc, 3)
+                    scroll_map[b_mid] = round(max(0.82, 1.0 - 0.16 * bpm_sc), 3)
                     scroll_map[b_end] = 1.00
-                    speed_map[b0] = (round(1.0 + 0.18 * bpm_sc, 3), 0.0, 0)
-                    speed_map[round(b_hit + 0.0625, 4)] = (1.00, 0.18, 0)
+                    speed_map[b0] = (round(1.0 + 0.22 * bpm_sc, 3), 0.0, 0)
+                    speed_map[round(b_hit + 0.0625, 4)] = (1.00, 0.15 if tight else 0.18, 0)
                     tier2_cnt += 1
                 else:
-                    # Bụp nhẹ (Nhịp dẫn Verse / Ramp có tiếng Kick/Snare rõ)
-                    scroll_map[b0] = round(1.0 + 0.18 * bpm_sc, 3)
-                    scroll_map[b_mid] = round(max(0.91, 1.0 - 0.08 * bpm_sc), 3)
+                    scroll_map[b0] = round(1.0 + 0.22 * bpm_sc, 3)
+                    scroll_map[b_mid] = round(max(0.89, 1.0 - 0.10 * bpm_sc), 3)
                     scroll_map[b_end] = 1.00
                     tier1_cnt += 1
                 last_thump_beat = b_hit
@@ -728,62 +758,92 @@ class GimmickPlanner:
                 drv_m = drives_dict.get(m_i, 0.5)
                 if role_m in ("REST", "ENDING"):
                     continue
-                # Khuôn nghỉ/Breakdown êm: chỉ giữ 1.00x phẳng mượt trừ khi bass nổ thật sự lớn
-                if role_m == "BREAKDOWN" and drv_m < 0.45:
+
+                m_t0 = m_i * 16
+                m_triples = [tk for tk in range(m_t0, m_t0 + 16) if tk in triple_ticks]
+                m_peak_p = max(_tick_punch(m_t0 + o, m_i)[0] for o in (0, 2, 4, 6, 8, 10, 12, 14))
+
+                # Allow booming bass/slam hits inside BREAKDOWN measures instead of skipping the whole bar
+                if role_m == "BREAKDOWN" and drv_m < 0.45 and not m_triples and m_peak_p < p78:
                     continue
 
                 local_bpm = float(timing_map.get_bpm_at_beat(m_i * 4.0))
-                # Tự điều biên độ theo tốc độ BPM & cấp độ để S21-S23 (190-220 BPM) vẫn đọc cực kỳ rõ nét!
-                bpm_sc = 0.78 if local_bpm >= 200.0 else (0.88 if local_bpm >= 175.0 else 1.00)
+                bpm_sc = 0.88 if local_bpm >= 200.0 else (0.94 if local_bpm >= 175.0 else 1.02)
                 if int(target_meter) >= 21:
-                    bpm_sc *= 0.90
-                min_gap_b = 0.95 if local_bpm >= 195.0 else 0.48
+                    bpm_sc *= 0.94
+                min_gap_regular = 0.72 if local_bpm >= 205.0 else 0.48
+                min_gap_heavy = 0.44
 
-                # A. Khuôn Pre-Drop (dồn nhịp tăng lực trước khi Drop nổ!)
+                # A. Pre-Drop buildup pulses (also guarantee any Triple3 slams inside Pre-Drop fire at Tier 3)
                 if m_i in pre_drop_set or role_m == "PRE_DROP":
-                    for b_off, t_lvl in ((0.0, 1), (1.0, 1), (2.0, 2), (3.0, 2)):
+                    for b_off, t_lvl in ((0.0, 1), (1.0, 2), (2.0, 2), (3.0, 3)):
                         b_cand = m_i * 4.0 + b_off
-                        if b_cand - last_thump_beat >= min_gap_b:
-                            _apply_thump(b_cand, t_lvl, bpm_sc)
-                    # Nhún nhẹ 0.25 beat ngay trước Drop để cú nổ Beat 0 Drop cực sướng!
+                        tk_c = int(round(b_cand * 4.0))
+                        eff_lvl = 3 if (tk_c in triple_ticks) else t_lvl
+                        if b_cand - last_thump_beat >= min_gap_heavy:
+                            _apply_thump(b_cand, eff_lvl, bpm_sc, tight=(local_bpm >= 195.0))
                     b_ant = round(m_i * 4.0 + 3.75, 4)
                     if b_ant < max_song_beat:
-                        scroll_map[b_ant] = round(max(0.76, 1.0 - 0.22 * bpm_sc), 3)
+                        scroll_map[b_ant] = round(max(0.74, 1.0 - 0.24 * bpm_sc), 3)
                     continue
 
                 is_drop_bar = (role_m == "CLIMAX") or (m_i in drop_set)
-                # Quét phách chính 1/4 + các phách 1/8 có Kick đột biến mạnh (cho nhịp đùng-đùng syncopated!)
-                scan_offsets = (0, 2, 4, 6, 8, 10, 12, 14) if is_drop_bar else (0, 4, 8, 12)
+                # Scan 1/8 beats across ALL energetic or boom-containing measures so offbeat slams are never missed
+                base_offsets = (0, 2, 4, 6, 8, 10, 12, 14) if (is_drop_bar or m_triples or m_peak_p >= p78) else (0, 4, 8, 12)
+                scan_offsets = sorted(set(base_offsets) | {tk - m_t0 for tk in m_triples})
+
                 for in_b in scan_offsets:
-                    tk_idx = m_i * 16 + in_b
+                    tk_idx = m_t0 + in_b
                     b_cand = tk_idx * 0.25
-                    if b_cand - last_thump_beat < min_gap_b:
-                        continue
+                    dt_prev = b_cand - last_thump_beat
+                    is_triple = tk_idx in triple_ticks
+                    is_chord = tk_idx in chord_ticks
                     is_quarter = (in_b % 4 == 0)
-                    has_note_near = (tk_idx in note_ticks) or ((tk_idx - 1) in note_ticks) or ((tk_idx + 1) in note_ticks)
-                    if not is_quarter and (tk_idx not in note_ticks):
-                        continue
-                    if not has_note_near and not (m_i in drop_set and in_b == 0):
+
+                    punch, bass_v, imp_v, tri_v = _tick_punch(tk_idx, m_i)
+                    prev_p = _tick_punch(tk_idx - 2, m_i)[0] if tk_idx >= 2 else 0.0
+                    is_local_spike = (punch >= prev_p + 0.06)
+                    is_heavy_boom = (
+                        is_triple
+                        or (m_i in drop_set and in_b == 0)
+                        or (tri_v >= 0.28 and punch >= p78)
+                        or (punch >= p93 and is_local_spike)
+                        or (bass_v >= 0.88 and imp_v >= 0.76 and is_local_spike)
+                    )
+                    is_mid_kick = (
+                        (punch >= p85)
+                        or (is_chord and punch >= p64)
+                        or (imp_v >= 0.70 and punch >= p64)
+                    )
+                    req_gap = min_gap_heavy if is_heavy_boom else min_gap_regular
+                    if dt_prev < req_gap:
                         continue
 
-                    punch, bass_v = _tick_punch(tk_idx, m_i)
-                    if m_i in drop_set and in_b == 0:
-                        _apply_thump(b_cand, 3, bpm_sc)
+                    has_note_near = (tk_idx in note_ticks) or ((tk_idx - 1) in note_ticks) or ((tk_idx + 1) in note_ticks)
+                    if not is_quarter and (tk_idx not in note_ticks) and not is_heavy_boom:
+                        continue
+                    if not has_note_near and not (m_i in drop_set and in_b == 0) and not is_heavy_boom:
+                        continue
+
+                    tight_rec = (dt_prev < 0.75) or (local_bpm >= 200.0)
+                    if is_triple or (m_i in drop_set and in_b == 0):
+                        _apply_thump(b_cand, 3, bpm_sc, tight=tight_rec)
+                    elif is_heavy_boom:
+                        _apply_thump(b_cand, 3, bpm_sc * (1.0 if is_drop_bar else 0.92), tight=tight_rec)
                     elif is_drop_bar:
-                        if is_quarter and punch >= p88:
-                            _apply_thump(b_cand, 3, bpm_sc)
-                        elif is_quarter and punch >= p68:
-                            _apply_thump(b_cand, 2, bpm_sc)
-                        elif (not is_quarter) and punch >= p82 and bass_v >= p68:
-                            _apply_thump(b_cand, 2, bpm_sc * 0.85)
-                        elif is_quarter and in_b in (0, 8) and punch >= p48:
-                            _apply_thump(b_cand, 1, bpm_sc)
+                        if is_quarter and (punch >= p64 or is_mid_kick):
+                            _apply_thump(b_cand, 2, bpm_sc, tight=tight_rec)
+                        elif is_chord and (punch >= p64 or imp_v >= 0.62):
+                            _apply_thump(b_cand, 2, bpm_sc * 0.92, tight=tight_rec)
+                        elif (not is_quarter) and punch >= p85 and bass_v >= 0.72 and is_local_spike:
+                            _apply_thump(b_cand, 2, bpm_sc * 0.88, tight=True)
+                        elif is_quarter and in_b in (0, 8) and punch >= p45:
+                            _apply_thump(b_cand, 1, bpm_sc, tight=tight_rec)
                     else:
-                        # Verse / Ramp sôi động: chỉ nảy nhẹ đúng các tiếng Kick/Bass thật nổi bật (tránh loạn mắt!)
-                        if drv_m >= 0.48 and punch >= p82 and in_b in (0, 8):
-                            _apply_thump(b_cand, 2, bpm_sc * 0.82)
-                        elif drv_m >= 0.45 and punch >= p68 and is_quarter:
-                            _apply_thump(b_cand, 1, bpm_sc)
+                        if is_mid_kick and (is_chord or drv_m >= 0.45):
+                            _apply_thump(b_cand, 2, bpm_sc * 0.88, tight=tight_rec)
+                        elif drv_m >= 0.45 and punch >= p64 and is_quarter:
+                            _apply_thump(b_cand, 1, bpm_sc, tight=tight_rec)
 
             # Giữ #TICKCOUNTS 12-16 trên các cây Hold dài để nhảy combo sướng mắt
             long_holds = cls._find_long_holds_from_measures(measures)
@@ -807,12 +867,12 @@ class GimmickPlanner:
                     rms_dict=rms_dict,
                 )
                 result.summary_messages.append(
-                    f"[SPEED SHIFT] Kết hợp đổi tốc độ bám nhạc {lo_bpm:.0f}–{hi_bpm:.0f} BPM ({n_sh} mốc #SPEEDS) cùng Beat Bounce!"
+                    f"[SPEED SHIFT] Combined dynamic speed shifts {lo_bpm:.0f}-{hi_bpm:.0f} BPM ({n_sh} #SPEEDS entries) with Beat Bounce."
                 )
 
             result.summary_messages.append(
-                f"[BEAT PULSE] Giật nhạc đùng đùng theo Bass/Kick thật: {tier3_cnt} cú Đùng Mạnh (Drop/Sub-bass) | "
-                f"{tier2_cnt} cú Kick chính | {tier1_cnt} nhịp Groove nhẹ (0% Slow, 0% Vanish/Fake, 0ms lệch nhạc)."
+                f"[BEAT PULSE] Bass/Kick-synced bounce: {tier3_cnt} heavy drops/sub-bass hits | "
+                f"{tier2_cnt} main kicks | {tier1_cnt} light groove pulses (0% Slow, 0% Vanish/Fake, 0ms drift)."
             )
 
             # Chuẩn hóa & ghi sạch vào timing_map.raw_tags (lọc bỏ các mốc 1.00 trùng liên tiếp)
@@ -895,7 +955,7 @@ class GimmickPlanner:
 
         if jump_pulses > 0 or tap_pulses > 0:
             result.summary_messages.append(
-                f"[CADENCE PULSE] Giật đa sắc thái theo nhịp nhạc: {jump_pulses} cú Jump nảy (nhẹ 1.13x / nhấn 1.19x-1.26x) & {tap_pulses} phách dẫn — đã bỏ Slow dài!"
+                f"[CADENCE PULSE] Rhythmic micro-bounce: {jump_pulses} jump pulses (1.13x-1.26x) & {tap_pulses} lead pulses (no long slowdowns)."
             )
 
         # ------------------------------------------------------------------
@@ -925,7 +985,7 @@ class GimmickPlanner:
                     scroll_map[freeze_b] = 0.00
                     scroll_map[snap_b] = 2.00
                     result.summary_messages.append(
-                        f"[FREEZE] M{m_drop:02d} (Beat {freeze_b:.2f}): Đứng hình thị giác 0.00x -> bung 2.00x (0ms lệch nhạc)"
+                        f"[FREEZE] M{m_drop:02d} (Beat {freeze_b:.2f}): Visual stop 0.00x -> snap 2.00x (0ms drift)"
                     )
                 scroll_map[drop_beat] = 1.38
 
@@ -938,7 +998,7 @@ class GimmickPlanner:
                 speed_map[drop_beat] = (1.00, 0.20, 0)
 
             result.summary_messages.append(
-                f"[DROP SNAP] M{m_drop:02d} (Beat {drop_beat:.0f}): Nhún 1 beat -> bung nhịp gọn vào Drop"
+                f"[DROP SNAP] M{m_drop:02d} (Beat {drop_beat:.0f}): 1-beat pull-in -> crisp snap into Drop"
             )
 
         # ------------------------------------------------------------------
@@ -955,7 +1015,7 @@ class GimmickPlanner:
             boosted_holds += 1
         if boosted_holds > 0:
             result.summary_messages.append(
-                f"[TICKCOUNTS] Tăng tốc đếm combo 12-16 ticks/beat cho {boosted_holds} cây Hold dài"
+                f"[TICKCOUNTS] Boosted combo tick rate (12-16 ticks/beat) on {boosted_holds} long holds"
             )
 
         # ------------------------------------------------------------------
@@ -988,7 +1048,7 @@ class GimmickPlanner:
             for v_s, v_e, label in candidate_vanish_ranges[:max_vanish_cnt]:
                 vanish_zones.append((float(v_s * 4.0), float((v_e + 1) * 4.0), "2", label))
                 result.summary_messages.append(
-                    f"[VANISH] M{v_s:02d}-M{v_e:02d}: Nốt tàng hình gần vạch nhấn (PumpSanity attr=2)"
+                    f"[VANISH] M{v_s:02d}-M{v_e:02d}: Vanish notes near receptors (PumpSanity attr=2)"
                 )
 
             # Đặt Appear/Sudden (attr=1) ở 1-2 vùng nhấn bất ngờ tách biệt với vùng Vanish (chỉ từ S13+!)
@@ -1010,7 +1070,7 @@ class GimmickPlanner:
                     a_s, a_e, a_lbl = cand_a
                     appear_zones.append((float(a_s * 4.0), float((a_e + 1) * 4.0), "1", a_lbl))
                     result.summary_messages.append(
-                        f"[APPEAR/SUDDEN] M{a_s:02d}-M{a_e:02d}: Nốt xuất hiện bất ngờ (PumpSanity attr=1)"
+                        f"[APPEAR/SUDDEN] M{a_s:02d}-M{a_e:02d}: Sudden appear notes (PumpSanity attr=1)"
                     )
 
             result.note_effect_zones = sorted(vanish_zones + appear_zones, key=lambda x: x[0])
@@ -1040,7 +1100,7 @@ class GimmickPlanner:
                     mod_name = used_attack_mods[atk_idx % len(used_attack_mods)]
                     attacks_list.append((t_start, dur, mod_name))
                     result.summary_messages.append(
-                        f"[ATTACK] M{s_m:02d} ({t_start:.1f}s, {dur:.1f}s): Kích hiệu ứng {mod_name}"
+                        f"[ATTACK] M{s_m:02d} ({t_start:.1f}s, {dur:.1f}s): Activated {mod_name} mod"
                     )
                     atk_idx += 1
             result.attacks_entries = attacks_list
@@ -1060,7 +1120,7 @@ class GimmickPlanner:
                 rms_dict=rms_dict,
             )
             result.summary_messages.append(
-                f"[SPEED SHIFT] Đổi tốc độ bám đúng nhịp nhạc {lo_bpm:.0f}–{hi_bpm:.0f} BPM ({n_sh} mốc #SPEEDS, 0ms lệch nhạc)."
+                f"[SPEED SHIFT] Dynamic speed shifts synced to music {lo_bpm:.0f}-{hi_bpm:.0f} BPM ({n_sh} #SPEEDS entries, 0ms drift)."
             )
 
         # ------------------------------------------------------------------

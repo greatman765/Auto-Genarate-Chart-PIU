@@ -72,6 +72,7 @@ class GenerationJobConfig:
     detect_multi_bpm: bool = False
     enable_speed_shift: bool = False
     andamiro_marathon: bool = False
+    audio_listen_mode: str = "FAST"
 
 
 class PumpChartGenGUI:
@@ -132,6 +133,11 @@ class PumpChartGenGUI:
             "beat_sync_values": [
                 "DDC Neural Beat-Sync (Default)",
                 "Andamiro Pattern",
+            ],
+            "lbl_listen_mode": "Audio Listen:",
+            "listen_mode_values": [
+                "Fast",
+                "Deep",
             ],
             "btn_gen": "GENERATE CHART",
             "btn_init": "Initializing (0s)...",
@@ -201,6 +207,11 @@ class PumpChartGenGUI:
                 "Bắt Beat DDC (Mặc định)",
                 "Mẫu Andamiro",
             ],
+            "lbl_listen_mode": "Nghe Nhạc:",
+            "listen_mode_values": [
+                "Fast",
+                "Deep",
+            ],
             "btn_gen": "TẠO CHART",
             "btn_init": "Đang khởi tạo (0s)...",
             "btn_proc": "Đang xử lý ({s}s)...",
@@ -245,7 +256,7 @@ class PumpChartGenGUI:
     def __init__(self, root: tk.Tk):
         self.root = root
         self.root.title("Auto Generate Chart PIU")
-        self.root.geometry("760x575")
+        self.root.geometry("760x605")
         self.lang = "en"  # Mặc định ưu tiên Tiếng Anh (có thể chuyển EN / VI ngay trên giao diện)
         self.msg_queue: queue.Queue = queue.Queue()
         self.is_generating = False
@@ -437,6 +448,19 @@ class PumpChartGenGUI:
         )
         self.cb_marathon.pack(side="left", padx=(10, 4))
 
+        r_cfg_listen = ttk.Frame(self.f_chart)
+        r_cfg_listen.pack(fill="x", padx=5, pady=(1, 2))
+        self.lbl_listen_mode = ttk.Label(r_cfg_listen, text=self._t("lbl_listen_mode"), width=11, font=("Segoe UI", 9, "bold"))
+        self.lbl_listen_mode.pack(side="left")
+        self.cmb_listen_mode = ttk.Combobox(
+            r_cfg_listen,
+            values=self._t("listen_mode_values"),
+            state="readonly",
+            width=18,
+        )
+        self.cmb_listen_mode.current(0)
+        self.cmb_listen_mode.pack(side="left", padx=5)
+
         # Hàng chọn kết hợp nhiều Skill cho đoạn Drop (tích 0 ô = Mix tự động; tích 1-4 ô = bung skill đã chọn vào Drop!)
         r_cfg_sk = ttk.Frame(self.f_chart)
         r_cfg_sk.pack(fill="x", padx=5, pady=(2, 4))
@@ -554,6 +578,11 @@ class PumpChartGenGUI:
         self.cmb_beat_sync.configure(values=self._t("beat_sync_values"))
         self.cmb_beat_sync.current(min(sync_idx, len(self._t("beat_sync_values")) - 1))
         self._on_beat_sync_changed()
+
+        self.lbl_listen_mode.configure(text=self._t("lbl_listen_mode"))
+        lm_idx = max(0, self.cmb_listen_mode.current())
+        self.cmb_listen_mode.configure(values=self._t("listen_mode_values"))
+        self.cmb_listen_mode.current(min(lm_idx, len(self._t("listen_mode_values")) - 1))
 
         if not self.is_generating:
             self.btn_gen.configure(text=self._t("btn_gen"))
@@ -751,7 +780,7 @@ class PumpChartGenGUI:
                                 self.chk_auto_offset.set(False)
                                 self._update_intro_seconds_label()
                                 found_ssc = True
-                                self.msg_queue.put(("log", f"[SSC SYNC] Đã nạp chuẩn BPM={bpms_list[0][1]} & Offset={off_v:.4f}s từ {fn}"))
+                                self.msg_queue.put(("log", f"[SSC SYNC] Loaded BPM={bpms_list[0][1]} & Offset={off_v:.4f}s from {fn}"))
                                 break
                 except Exception:
                     continue
@@ -760,7 +789,7 @@ class PumpChartGenGUI:
             # File nhạc lẻ mới -> bật tự động dò BPM & Offset chuẩn từ Audio
             self.chk_auto_bpm.set(True)
             self.chk_auto_offset.set(True)
-            self.msg_queue.put(("log", f"[AUDIO] Đã chọn '{os.path.basename(f)}' -> Sẽ tự động dò BPM & khóa pha Kick khi sinh chart."))
+            self.msg_queue.put(("log", f"[AUDIO] Selected '{os.path.basename(f)}' -> Auto-detecting BPM & kick phase offset on generate."))
 
     def process_queue(self):
         has_logs = False
@@ -868,6 +897,8 @@ class PumpChartGenGUI:
 
         sync_idx = self.cmb_beat_sync.current()
         beat_sync_mode = "DDC" if sync_idx == 0 else "ANDAMIRO"
+        listen_idx = self.cmb_listen_mode.current()
+        audio_listen_mode = "DEEP_STEM" if listen_idx == 1 else "FAST"
 
         skill_focus_val = self._get_selected_skill_focus()
 
@@ -918,6 +949,7 @@ class PumpChartGenGUI:
             detect_multi_bpm=self.chk_multi_bpm.get(),
             enable_speed_shift=self.chk_speed_shift.get(),
             andamiro_marathon=(beat_sync_mode == "ANDAMIRO" and chart_mode == "single" and self.chk_marathon.get()),
+            audio_listen_mode=audio_listen_mode,
         )
 
         self._gen_start_time = time.time()
@@ -1004,7 +1036,7 @@ class PumpChartGenGUI:
 
     def run_pipeline(self, config: GenerationJobConfig):
         try:
-            self.msg_queue.put(("log", "[1/5] Phân tích Audio, dò BPM & khóa pha Offset..."))
+            self.msg_queue.put(("log", "[1/5] Analyzing audio, detecting BPM & locking kick offset..."))
             self.msg_queue.put(("progress", 10))
             analyzer = AudioAnalyzer()
             features = analyzer.analyze(
@@ -1043,15 +1075,15 @@ class PumpChartGenGUI:
                 effective_intro_cfg = float(config.intro_skip_beats) * 2.0
                 self.msg_queue.put((
                     "log",
-                    f"[HIGH-LEVEL BPM x2] Cấp S{selected_meter} trên nền {base_bpm_for_genre:.2f} BPM -> "
-                    f"tự động nhân đôi lưới lên {final_bpm:.2f} BPM (giữ nguyên sync 0ms) để đủ mật độ S{selected_meter}!"
+                    f"[HIGH-LEVEL BPM x2] S{selected_meter} on {base_bpm_for_genre:.2f} BPM base -> "
+                    f"doubled grid to {final_bpm:.2f} BPM (exact 0ms sync) for proper S{selected_meter} density."
                 ))
 
             if len(bpms_to_use) > 1:
-                bpm_range_str = f"{min(v for _, v in bpms_to_use):.1f}–{max(v for _, v in bpms_to_use):.1f} ({len(bpms_to_use)} mốc)"
-                self.msg_queue.put(("log", f"[TIMING | MULTI-BPM] BPM: {bpm_range_str} | Offset khóa Kick: {final_offset:.4f}s"))
+                bpm_range_str = f"{min(v for _, v in bpms_to_use):.1f}-{max(v for _, v in bpms_to_use):.1f} ({len(bpms_to_use)} points)"
+                self.msg_queue.put(("log", f"[TIMING | MULTI-BPM] BPM: {bpm_range_str} | Kick Offset: {final_offset:.4f}s"))
             else:
-                self.msg_queue.put(("log", f"[TIMING] BPM xác nhận: {final_bpm:.2f} | Offset khóa Kick: {final_offset:.4f}s"))
+                self.msg_queue.put(("log", f"[TIMING] Confirmed BPM: {final_bpm:.2f} | Kick Offset: {final_offset:.4f}s"))
 
             timing_map = PiecewiseTimingMap(offset=final_offset, bpms=bpms_to_use)
             total_beats = timing_map.time_to_beat(features.duration)
@@ -1067,8 +1099,8 @@ class PumpChartGenGUI:
                 t_voc = timing_map.beat_to_time(effective_intro_beats)
                 self.msg_queue.put((
                     "log",
-                    f"[VOCAL INTRO] Phát hiện ca sĩ cất lời sớm tại M{early_vocal_m:02d} "
-                    f"(Beat {effective_intro_beats:.0f}, {t_voc:.1f}s) -> tự động rải nốt ngay theo lời hát!"
+                    f"[VOCAL INTRO] Detected early vocals at M{early_vocal_m:02d} "
+                    f"(Beat {effective_intro_beats:.0f}, {t_voc:.1f}s) -> starting chart right on vocal entry."
                 ))
 
             # Tính Rhythmic Drive + Ngữ cảnh âm nhạc HPSS (Vocal/Harmonic vs Trống, Pitch Contour) cho từng measure
@@ -1110,17 +1142,17 @@ class PumpChartGenGUI:
                 ddc_hits = int(np.sum(ddc_tick_grid[:, 0] >= 0.45)) if len(ddc_tick_grid) > 0 else 0
                 self.msg_queue.put((
                     "log",
-                    f"[DDC BEAT-SNAP] Đã khóa lưới bắt beat DDC ({len(ddc_tick_grid)} vạch 1/16, {ddc_hits} đỉnh Onset sắc nét + phân tầng Bass/Vocal)."
+                    f"[DDC BEAT-SNAP] Locked DDC beat grid ({len(ddc_tick_grid)} 1/16 ticks, {ddc_hits} sharp onset peaks + Bass/Vocal separation)."
                 ))
-            # Nhận diện các cặp 2 khuôn lặp nhạc liên tiếp (M -> M+1) cho kỹ thuật Gargoyle 3-Panel (3 nút Trái -> 3 nút Phải)
+            # Detect consecutive repeated measure pairs (M -> M+1) for 3-panel side-triangle motifs
             repeat_pair_measures = AudioAnalyzer.detect_consecutive_repeat_pairs(
                 features, timing_map, total_measures, ddc_tick_grid=ddc_tick_grid
             )
             self.msg_queue.put((
                 "log",
-                f"[MUSICAL EAR] Cảm âm Offline: phát hiện {vocal_sustained_cnt} khuôn Vocal/Giai điệu ngân, "
-                f"{len(phrase_sim_map)} câu Điệp khúc/Verse lặp giai điệu, "
-                f"{len(repeat_pair_measures)} cặp lặp 2 lần liên tiếp (3 nút Trái -> Phải)."
+                f"[MUSICAL EAR] Offline analysis: {vocal_sustained_cnt} sustained vocal/melody bars, "
+                f"{len(phrase_sim_map)} repeated chorus/verse phrases, "
+                f"{len(repeat_pair_measures)} consecutive repeat pairs."
             ))
 
             # Nhận diện thể loại bài hát (Chill / Nhẹ Nhàng vs K-Pop / Pop Vocal vs Bùng Nổ / EDM)
@@ -1146,25 +1178,24 @@ class PumpChartGenGUI:
                     selected_meter = 9
                     detected_genre = MusicGenre.CHILL_SOFT
                     is_stamina_song = False
-                    coop_tier = "Cấp 1 - CHILL / DỄ (S9/người, nhiều Hold nghỉ)"
+                    coop_tier = "Tier 1 - CHILL / EASY (~S9/player, recovery holds)"
                 elif coop_tier_cfg == "CASUAL":
                     selected_meter = 12
                     is_stamina_song = False
-                    coop_tier = "Cấp 2 - VỪA / K-POP (S12/người)"
+                    coop_tier = "Tier 2 - CASUAL / K-POP (~S12/player)"
                 elif coop_tier_cfg == "STANDARD":
                     selected_meter = 14
                     is_stamina_song = False
-                    coop_tier = "Cấp 3 - KHÁ / CHUẨN (S14/người)"
+                    coop_tier = "Tier 3 - STANDARD (~S14/player)"
                 elif coop_tier_cfg == "HARD":
                     selected_meter = 16
                     is_stamina_song = False
-                    coop_tier = "Cấp 4 - KHÓ / EDM (S16/người)"
+                    coop_tier = "Tier 4 - HARD / EDM (~S16/player)"
                 elif coop_tier_cfg == "BOSS":
                     selected_meter = 18
                     is_stamina_song = True
-                    coop_tier = "Cấp 5 - QUỶ / BOSS STAMINA (S18/người)"
+                    coop_tier = "Tier 5 - BOSS / STAMINA (~S18/player)"
                 else:
-                    # Fallback AUTO cho script/CLI gọi trực tiếp không truyền coop_difficulty_tier
                     is_stamina_song = MusicGenreDetector.is_stamina_boss_song(
                         measure_drives=measure_drives,
                         measure_rms=measure_rms,
@@ -1176,22 +1207,22 @@ class PumpChartGenGUI:
                     if detected_genre == MusicGenre.CHILL_SOFT:
                         selected_meter = 9
                         coop_tier_cfg = "CHILL"
-                        coop_tier = "CHILL / DỄ (S9/người)"
+                        coop_tier = "CHILL / EASY (~S9/player)"
                     elif is_stamina_song:
                         selected_meter = 17
                         coop_tier_cfg = "BOSS"
-                        coop_tier = "BOSS STAMINA CO-OP (S17/người)"
+                        coop_tier = "BOSS STAMINA CO-OP (~S17/player)"
                     elif detected_genre == MusicGenre.KPOP_VOCAL:
                         selected_meter = 12
                         coop_tier_cfg = "CASUAL"
-                        coop_tier = "K-POP DANCE CO-OP (S12/người)"
+                        coop_tier = "K-POP DANCE CO-OP (~S12/player)"
                     else:
                         selected_meter = 15
                         coop_tier_cfg = "STANDARD"
-                        coop_tier = "EDM GROOVE / DROP CO-OP (S15/người)"
+                        coop_tier = "EDM GROOVE / DROP CO-OP (~S15/player)"
                 self.msg_queue.put((
                     "log",
-                    f"[CO-OP PROFILE] Độ khó Co-op x2: {coop_tier}."
+                    f"[CO-OP PROFILE] Co-op x2 tier: {coop_tier}."
                 ))
             else:
                 is_stamina_song = MusicGenreDetector.is_stamina_boss_song(
@@ -1202,10 +1233,10 @@ class PumpChartGenGUI:
                     music_genre=detected_genre,
                     chart_mode=chart_mode,
                 )
-            self.msg_queue.put(("log", f"[GENRE] Thể loại xác định: {detected_genre} — {genre_reason}"))
+            self.msg_queue.put(("log", f"[GENRE] Detected style: {detected_genre} - {genre_reason}"))
             self.msg_queue.put((
                 "log",
-                f"[STYLE] Kiến trúc bố cục: {'BOSS STAMINA MARATHON' if is_stamina_song else 'DYNAMIC GROOVE / DROP / BREAKDOWN'}"
+                f"[STYLE] Layout architecture: {'BOSS STAMINA MARATHON' if is_stamina_song else 'DYNAMIC GROOVE / DROP / BREAKDOWN'}"
             ))
 
             # Giai đoạn 4: nhận diện build/drop theo CÂU 4 khuôn (onset flux thật nếu có)
@@ -1244,7 +1275,7 @@ class PumpChartGenGUI:
             ml_stream_hints = {}
             if andamiro_brain.is_ready:
                 self.msg_queue.put(("progress", 36))
-                self.msg_queue.put(("log", "[ANDAMIRO BRAIN] Đã nạp model huấn luyện Andamiro (2-tầng 36D) -> đang cảm âm toàn bài..."))
+                self.msg_queue.put(("log", "[ANDAMIRO BRAIN] Loaded Andamiro 2-tier 36D model -> analyzing full track..."))
                 brain_pred = andamiro_brain.predict(config.audio_path, timing_map, selected_meter)
                 if brain_pred is not None:
                     ml_grid_probs = brain_pred["grid_probs"][:, :3]
@@ -1328,7 +1359,7 @@ class PumpChartGenGUI:
 
                     self.msg_queue.put((
                         "log",
-                        f"[ANDAMIRO BRAIN] Hoàn tất suy luận cảm nhạc ({len(ml_grid_probs)} vạch 1/16, {len(role_p)} khuôn)."
+                        f"[ANDAMIRO BRAIN] Completed musicality inference ({len(ml_grid_probs)} 1/16 ticks, {len(role_p)} bars)."
                     ))
                     self.msg_queue.put((
                         "log",
@@ -1338,7 +1369,7 @@ class PumpChartGenGUI:
                     ))
             elif ml_placer.is_ready:
                 self.msg_queue.put(("progress", 36))
-                self.msg_queue.put(("log", "[ML] Đang dự đoán xác suất nhịp từng vạch 1/16 bằng Micro-ML Step Placer..."))
+                self.msg_queue.put(("log", "[ML] Predicting 1/16 step probabilities via Micro-ML Step Placer..."))
                 ml_bundle = ml_placer.predict_step_guidance(
                     config.audio_path, timing_map, selected_meter
                 )
@@ -1389,10 +1420,10 @@ class PumpChartGenGUI:
                             spans_s.append(f"M{st_s:02d}-M{prev_s:02d}" if prev_s > st_s else f"M{st_s:02d}")
                             self.msg_queue.put((
                                 "log",
-                                f"[NEURAL SLOW-REST] Phát hiện {len(neural_slow_bars)} khuôn nhạc chậm -> Hold dài / Tap-Hold: {', '.join(spans_s)}"
+                                f"[NEURAL SLOW-REST] Detected {len(neural_slow_bars)} slow bars -> Long Hold / Tap-Hold: {', '.join(spans_s)}"
                             ))
                 except Exception as slow_err:
-                    self.msg_queue.put(("log", f"[NEURAL SLOW-REST] Bỏ qua: {slow_err}"))
+                    self.msg_queue.put(("log", f"[NEURAL SLOW-REST] Skipped: {slow_err}"))
 
             # Phát hiện khuôn nhạc XUỐNG (dip) rõ rệt: trong DDC giữ nguyên; trong Andamiro chỉ bắt khi nhạc tụt sâu thật sự (< 0.62 * med)
             # để không cắt vụn mạch chạy bằng các khuôn Hold lẻ 1 bar!
@@ -1420,16 +1451,16 @@ class PumpChartGenGUI:
                 if dip_bars:
                     self.msg_queue.put((
                         "log",
-                        "[DIP REST] Khuôn nhạc xuống -> nghỉ Tap-Hold: " + ", ".join(f"M{m_i}" for m_i in dip_bars[:14])
+                        "[DIP REST] Low-energy dip bars -> Tap-Hold rest: " + ", ".join(f"M{m_i}" for m_i in dip_bars[:14])
                         + (" ..." if len(dip_bars) > 14 else "")
                     ))
 
-            self.msg_queue.put(("log", "[2/5] Nạp pattern library XSanity (Sub-measure)..."))
+            self.msg_queue.put(("log", "[2/5] Loading XSanity pattern library (Sub-measure)..."))
             self.msg_queue.put(("progress", 40))
 
             patterns_dir = resource_path("assets", "patterns")
             selector = PatternSelector(patterns_dir)
-            self.msg_queue.put(("log", f"[LIBRARY] Nạp thành công {len(selector.loaded_patterns)} patterns từ library."))
+            self.msg_queue.put(("log", f"[LIBRARY] Loaded {len(selector.loaded_patterns)} patterns from library."))
 
             current_foot_state = FootState()
             current_foot_state.reset_initial(timing_map.beat_to_time(0.0))
@@ -1438,7 +1469,7 @@ class PumpChartGenGUI:
             all_trace_events: List[FootTraceEvent] = []
             pattern_usage: Dict[str, int] = {}
 
-            self.msg_queue.put(("log", f"[3/5] Thực thi Pipeline Sub-measure Chaining cho {total_measures} measures..."))
+            self.msg_queue.put(("log", f"[3/5] Running Sub-measure Chaining pipeline across {total_measures} measures..."))
             self.msg_queue.put(("progress", 46))
 
             # Nạp level profile để lấy category phù hợp từ level_profiles.json
@@ -1651,7 +1682,7 @@ class PumpChartGenGUI:
             if pre_drop_hold_measures:
                 self.msg_queue.put((
                     "log",
-                    f"[BREAKTHROUGH DROP] Bố trí Buildup leo thang 1/4->1/8->1/16 & Drop-Impact Jump/Bracket tại: "
+                    f"[BREAKTHROUGH DROP] Scheduled escalating 1/4->1/8->1/16 buildup & Drop-Impact Jump/Bracket at: "
                     + ", ".join(f"M{m:02d}->Drop M{m+1:02d}" for m in sorted(pre_drop_hold_measures))
                 ))
             drop_ord_map: Dict[int, int] = {
@@ -1664,6 +1695,7 @@ class PumpChartGenGUI:
             all_measure_plans: Dict[int, Any] = {}
             ddc_used = False
             ddc_stats: Dict[str, Any] = {}
+            ddc_musical_signals: Dict[str, Any] = {}
             if want_ddc:
                 ddc_gen = DDCBeatSyncGenerator()
                 if ddc_gen.is_ready:
@@ -1688,20 +1720,24 @@ class PumpChartGenGUI:
                         repeat_pair_measures=repeat_pair_measures,
                         measure_musical_ctx=measure_musical_ctx,
                         brain_grid_probs=ml_grid_probs,
+                        audio_listen_mode=getattr(config, "audio_listen_mode", "FAST"),
                         log_fn=lambda s: self.msg_queue.put(("log", s)),
                         progress_cb=lambda p: self.msg_queue.put(("progress", p)),
                     )
                     ddc_used = True
+                    ddc_musical_signals = getattr(ddc_gen, "last_musical_signals", {}) or {}
+                    if ddc_musical_signals.get("refined_measure_roles"):
+                        measure_roles = list(ddc_musical_signals["refined_measure_roles"])
                     s3_steps = int(pattern_usage.get("DDC_Side3Triangle", 0))
                     if s3_steps > 0:
                         self.msg_queue.put((
                             "log",
-                            f"[SIDE-3 TRIANGLE] Đã rải {s3_steps} bước 3 nút Trái (↙↖⏹) -> 3 nút Phải (⏹↗↘) vào các đoạn nhạc lặp 2 lần liên tiếp!"
+                            f"[SIDE-3 TRIANGLE] Placed {s3_steps} Left-3 -> Right-3 triangle steps on repeated measure pairs."
                         ))
                 else:
                     self.msg_queue.put((
                         "log",
-                        "[DDC NEURAL] Không tìm thấy assets/models/ddc_onset_net.pt -> tự động chuyển về Mẫu Andamiro!"
+                        "[DDC NEURAL] Missing assets/models/ddc_onset_net.pt -> falling back to Andamiro Pattern mode."
                     ))
 
             # Chế độ lai cho Andamiro Pattern:
@@ -1764,15 +1800,15 @@ class PumpChartGenGUI:
                         if andamiro_marathon_on:
                             self.msg_queue.put((
                                 "log",
-                                f"[ANDAMIRO MARATHON] Đã bật Marathon (Drop/Chạy: khuôn 1/16 liên hoàn | {len(calm_owner)} khuôn nghỉ: Hold đi chân chéo theo beat DDC)!"
+                                f"[ANDAMIRO MARATHON] Marathon enabled (Continuous 1/16 streams | {len(calm_owner)} rest bars with crossover hold-walks)."
                             ))
                         elif calm_owner:
                             self.msg_queue.put((
                                 "log",
-                                f"[ANDAMIRO HYBRID] {len(calm_owner)} khuôn nghỉ/mở bài bám beat DDC | Đoạn Drop dập khuôn Andamiro."
+                                f"[ANDAMIRO HYBRID] {len(calm_owner)} calm/intro bars using DDC beat-sync | Drops using Andamiro patterns."
                             ))
                 except Exception as hyb_err:
-                    self.msg_queue.put(("log", f"[ANDAMIRO HYBRID] Bỏ qua DDC đoạn nghỉ: {hyb_err}"))
+                    self.msg_queue.put(("log", f"[ANDAMIRO HYBRID] Skipped calm DDC spans: {hyb_err}"))
 
             phrase_motifs: Dict[int, set] = {}  # Lưu fingerprint vũ đạo từng câu 4 khuôn (Mirror câu 4/8 & Điệp khúc 2)
             phrase_roles_by_idx: Dict[int, str] = {}
@@ -2445,7 +2481,7 @@ class PumpChartGenGUI:
             # ─── POST-GENERATION JUDGE: chỉ audit/báo cáo, KHÔNG sửa chart đã validate ───
             judge_generated_audit = {}
             self.msg_queue.put(("progress", 80))
-            self.msg_queue.put(("log", "[4/5] Đang hậu kiểm chất lượng chart trước khi kiểm định..."))
+            self.msg_queue.put(("log", "[4/5] Running post-generation quality audit..."))
             try:
                 post_prov, post_key = PumpChartGenGUI._resolve_judge_credentials(config)
                 judge_report_post = AIChartJudge.review_generated_chart(
@@ -2475,7 +2511,7 @@ class PumpChartGenGUI:
                     f"critiques={len(judge_report_post.critique_items)}"
                 ))
             except Exception as judge_post_err:
-                self.msg_queue.put(("log", f"[JUDGE-POST] lỗi audit: {judge_post_err}"))
+                self.msg_queue.put(("log", f"[JUDGE-POST] audit error: {judge_post_err}"))
 
             # Cắt sạch mọi nốt tràn quá cuối file nhạc (Outro Safety Clamp) trước khi Người Nhảy Ảo & ChartValidator kiểm định!
             event_map = SSCWriter.clamp_single_events_to_audio(
@@ -2488,7 +2524,7 @@ class PumpChartGenGUI:
                 max_ev_b = max(event_map.keys())
                 all_trace_events = [tr for tr in all_trace_events if float(tr.beat) <= max_ev_b + 1e-4]
 
-            self.msg_queue.put(("log", "[4/5] Cho Người Nhảy Pump Ảo kiểm tra thế chân & tự động fix lỗi..."))
+            self.msg_queue.put(("log", "[4/5] Running Virtual Pump Dancer stance check & auto-fix..."))
             self.msg_queue.put(("progress", 84))
 
             dancer_report = None
@@ -2502,9 +2538,9 @@ class PumpChartGenGUI:
                     log_fn=lambda s: self.msg_queue.put(("log", s)),
                 )
             except Exception as d_err:
-                self.msg_queue.put(("log", f"[HUMAN DANCER] Cảnh báo mô phỏng: {d_err}"))
+                self.msg_queue.put(("log", f"[HUMAN DANCER] Simulation warning: {d_err}"))
 
-            self.msg_queue.put(("log", "[4/5] Chạy ChartValidator kiểm định 15 quy tắc..."))
+            self.msg_queue.put(("log", "[4/5] Running ChartValidator (15 rules)..."))
             self.msg_queue.put(("progress", 86))
 
             is_valid, validation_errors, chart_stats = ChartValidator.validate_full_chart(
@@ -2547,7 +2583,7 @@ class PumpChartGenGUI:
                 f"run16={int(quality_metrics['longest_run_1_16'])} alt16={quality_metrics['alt_1_16']:.3f}"
             ))
 
-            self.msg_queue.put(("log", "[5/5] Ghi file .ssc và xuất Timeline Preview..."))
+            self.msg_queue.put(("log", "[5/5] Writing .ssc file and generating Timeline Preview..."))
             self.msg_queue.put(("progress", 92))
 
             chart_mode = str(getattr(config, "chart_mode", "single") or "single").lower().strip()
@@ -2557,7 +2593,7 @@ class PumpChartGenGUI:
 
             coop_stats: Optional[Dict[str, Any]] = None
             if chart_mode == "coop_x2":
-                self.msg_queue.put(("log", "[CO-OP x2] Đang biên đạo 10-panel PumpSanity (Unison + Mirror + Side-Switch)..."))
+                self.msg_queue.put(("log", "[CO-OP x2] Choreographing 10-panel PumpSanity (Unison + Mirror + Side-Switch)..."))
                 p1_map, p2_map = CoopX2Builder.build_from_single(
                     single_event_map=event_map,
                     total_measures=num_measures,
@@ -2594,7 +2630,7 @@ class PumpChartGenGUI:
                         log_fn=lambda s: self.msg_queue.put(("log", s)),
                     )
                 except Exception as d_coop_err:
-                    self.msg_queue.put(("log", f"[HUMAN DANCER CO-OP] Cảnh báo mô phỏng: {d_coop_err}"))
+                    self.msg_queue.put(("log", f"[HUMAN DANCER CO-OP] Simulation warning: {d_coop_err}"))
                 coop_ok, coop_errors, coop_stats = CoopX2Builder.validate_coop(p1_map, p2_map)
                 if not coop_ok:
                     raise ChartValidationError(
@@ -2679,6 +2715,9 @@ class PumpChartGenGUI:
                     target_meter=selected_meter,
                     ddc_tick_grid=ddc_tick_grid,
                     enable_speed_shift=speed_shift_on,
+                    v3_impact_probs=ddc_musical_signals.get("v3_impact_probs"),
+                    v3_tri3_probs=ddc_musical_signals.get("v3_tri3_probs"),
+                    stem_grid=ddc_musical_signals.get("stem_grid"),
                 )
                 measures = GimmickPlanner.apply_note_gimmicks_to_measures(
                     measures=measures,
@@ -2704,9 +2743,9 @@ class PumpChartGenGUI:
                 for s_msg in g_res.summary_messages[:5]:
                     self.msg_queue.put(("log", f"[GIMMICK] {s_msg}"))
                 gimmick_info_str = (
-                    f"\n- 🌀 Gimmick ({g_label}): {len(g_res.speeds_entries)} Speed, "
+                    f"\n- Gimmick ({g_label}): {len(g_res.speeds_entries)} Speed, "
                     f"{len(g_res.scrolls_entries)} Scroll/Freeze, {g_res.vanish_notes_applied} Vanish, "
-                    f"{g_res.appear_notes_applied} Appear, {g_res.fake_notes_applied} Fake (0ms lệch nhạc)."
+                    f"{g_res.appear_notes_applied} Appear, {g_res.fake_notes_applied} Fake (0ms sync drift)."
                 )
             else:
                 timing_map.raw_tags["SCROLLS"] = "0.000000=1.000000"
@@ -2728,7 +2767,7 @@ class PumpChartGenGUI:
                 )
 
             self.msg_queue.put(("progress", 100))
-            self.msg_queue.put(("log", f"[COMPLETE] Xuất chart thành công (chỉ gồm .ssc và file nhạc) tại: {out_dir}"))
+            self.msg_queue.put(("log", f"[COMPLETE] Exported chart (.ssc + audio) to: {out_dir}"))
 
             # Tạo file Timeline Preview trực quan (phong cách PIUCenter) lưu riêng trong output/preview
             preview_dir = os.path.abspath(os.path.join(out_dir, "..", "preview"))
@@ -2744,51 +2783,49 @@ class PumpChartGenGUI:
                     section_plans=[all_measure_plans.get(i) for i in range(total_measures)]
                 )
                 self.msg_queue.put(("preview_ready", preview_path))
-                self.msg_queue.put(("log", f"[PREVIEW] Đã tạo Timeline Preview chuẩn PIUCenter tại: {preview_path}"))
+                self.msg_queue.put(("log", f"[PREVIEW] Generated Timeline Preview at: {preview_path}"))
             except Exception as prev_err:
-                self.msg_queue.put(("log", f"[PREVIEW] Không thể tạo preview: {prev_err}"))
+                self.msg_queue.put(("log", f"[PREVIEW] Could not generate preview: {prev_err}"))
 
-            # Giải phóng trạng thái giao diện ngay lập tức
             self.msg_queue.put(("finished", None))
 
             dancer_info_str = ""
             if dancer_report is not None:
                 dancer_info_str = (
-                    f"\n- 🕺 Người Nhảy Pump Ảo: {dancer_report.playability_score:.1f}/100 | "
-                    f"Tự fix: {dancer_report.fixes_applied} nốt | Lỗi nghiêm trọng: {dancer_report.critical_count} | "
-                    f"Max Twist: {dancer_report.max_hip_twist_deg:.0f}°."
+                    f"\n- Virtual Pump Dancer: {dancer_report.playability_score:.1f}/100 | "
+                    f"Auto-fixed: {dancer_report.fixes_applied} notes | Critical: {dancer_report.critical_count} | "
+                    f"Max Twist: {dancer_report.max_hip_twist_deg:.0f} deg."
                 )
 
             ddc_info_str = ""
             if ddc_used and ddc_stats:
                 ddc_info_str = (
-                    f"\n- 🎯 DDC Neural Beat-Sync: khớp {ddc_stats.get('raw_peak_alignment_pct', 0.0):.1f}% đỉnh onset DDC "
-                    f"({ddc_stats.get('selected_ticks', 0)} vị trí beat thật)."
+                    f"\n- DDC Neural Beat-Sync: {ddc_stats.get('raw_peak_alignment_pct', 0.0):.1f}% peak alignment "
+                    f"({ddc_stats.get('selected_ticks', 0)} beat ticks)."
                 )
 
             if chart_mode == "coop_x2" and coop_stats is not None:
-                info_title = "Thành Công (Chuẩn PIU Co-op x2 - PumpSanity)"
+                info_title = "Success (PIU Co-op x2 - PumpSanity)"
                 info_body = (
-                    f"Đã sinh chart Co-op x2 (nền S{selected_meter}) thành công!\n"
-                    f"- File .ssc và file nhạc đã sẵn sàng tại: {out_dir}\n"
-                    f"- Chuẩn PumpSanity pump-double-p (P1 {{110}} / P2 {{120}}).\n"
-                    f"- Side-Switch đổi bên: {coop_stats['swap_count']} lần | "
-                    f"Khuôn đi qua lại: {coop_stats['cross_measures']} khuôn | "
-                    f"Unison: {coop_stats['unison_phrases']} phrase | Mirror: {coop_stats['mirror_phrases']} phrase.\n"
-                    f"- Va chạm P1-P2: {coop_stats['collisions']} | 0 lỗi Hold."
+                    f"Generated Co-op x2 chart (base S{selected_meter}) successfully!\n"
+                    f"- Output folder (.ssc + audio): {out_dir}\n"
+                    f"- PumpSanity pump-double-p format (P1 {{110}} / P2 {{120}}).\n"
+                    f"- Side-Switches: {coop_stats['swap_count']} | "
+                    f"Cross measures: {coop_stats['cross_measures']} | "
+                    f"Unison: {coop_stats['unison_phrases']} phrases | Mirror: {coop_stats['mirror_phrases']} phrases.\n"
+                    f"- P1-P2 Collisions: {coop_stats['collisions']} | 0 Hold errors."
                     f"{dancer_info_str}"
                     f"{ddc_info_str}"
                     f"{gimmick_info_str}"
                     f"{judge_info_str}"
                 )
             else:
-                info_title = "Thành Công (Chuẩn PIU Single)"
+                info_title = "Success (PIU Single)"
                 info_body = (
-                    f"Đã sinh chart S{selected_meter} thành công!\n"
-                    f"- File .ssc và file nhạc đã sẵn sàng tại: {out_dir}\n"
-                    f"- 100% Thuận chân luân phiên, triệt tiêu Double-step.\n"
-                    f"- Khóa hướng người thẳng FORWARD.\n"
-                    f"- Tích hợp Nốt Hold hồi máu trước Drop & Kỹ thuật Bracket S18+."
+                    f"Generated S{selected_meter} chart successfully!\n"
+                    f"- Output folder (.ssc + audio): {out_dir}\n"
+                    f"- 100% alternating footwork, zero double-steps.\n"
+                    f"- Clean forward body orientation & native holds/brackets."
                     f"{dancer_info_str}"
                     f"{ddc_info_str}"
                     f"{gimmick_info_str}"
@@ -2806,7 +2843,7 @@ class PumpChartGenGUI:
         except Exception as e:
             trace = traceback.format_exc()
             self.msg_queue.put(("log", f"[FATAL EXCEPTION]\n{trace}"))
-            self.msg_queue.put(("error", ("Lỗi Xử Lý", str(e))))
+            self.msg_queue.put(("error", ("Processing Error", str(e))))
         finally:
             self.msg_queue.put(("finished", None))
 

@@ -564,8 +564,8 @@ class HumanDancerSimulator:
             )
             if log_fn:
                 log_fn(
-                    f"[HUMAN DANCER] Nhảy thử 5-panel: 0 lỗi nghiêm trọng, {final_rep.warning_count} cảnh báo | "
-                    f"Điểm mượt: {final_rep.playability_score:.1f}/100 | Max Twist: {final_rep.max_hip_twist_deg:.0f}°."
+                    f"[HUMAN DANCER] 5-panel simulation: 0 critical errors, {final_rep.warning_count} warnings | "
+                    f"Smoothness: {final_rep.playability_score:.1f}/100 | Max Twist: {final_rep.max_hip_twist_deg:.0f} deg."
                 )
             return working_map, (foot_trace if foot_trace else final_tr), final_rep
 
@@ -706,9 +706,9 @@ class HumanDancerSimulator:
 
         if log_fn:
             log_fn(
-                f"[HUMAN DANCER] Nhảy thử 5-panel: ban đầu={initial_crit} lỗi -> tự fix={total_fixes} nốt -> "
-                f"còn {final_report.critical_count} lỗi nghiêm trọng, {final_report.warning_count} cảnh báo | "
-                f"Điểm mượt: {final_report.playability_score:.1f}/100 | Max Twist: {final_report.max_hip_twist_deg:.0f}°."
+                f"[HUMAN DANCER] 5-panel simulation: initial={initial_crit} errors -> auto-fixed={total_fixes} notes -> "
+                f"remaining={final_report.critical_count} critical, {final_report.warning_count} warnings | "
+                f"Smoothness: {final_report.playability_score:.1f}/100 | Max Twist: {final_report.max_hip_twist_deg:.0f} deg."
             )
 
         return working_map, out_traces, final_report
@@ -1086,8 +1086,8 @@ class HumanDancerSimulator:
         final_rep.fix_log = fix_logs
         if log_fn:
             log_fn(
-                f"[HUMAN DANCER CO-OP] Nhảy thử 2 người (10-panel): ban đầu={initial_crit} lỗi -> tự fix={fixes} -> "
-                f"còn {final_rep.critical_count} lỗi nghiêm trọng | Điểm mượt: {final_rep.playability_score:.1f}/100."
+                f"[HUMAN DANCER CO-OP] 2-player (10-panel) simulation: initial={initial_crit} errors -> auto-fixed={fixes} -> "
+                f"remaining={final_rep.critical_count} critical | Smoothness: {final_rep.playability_score:.1f}/100."
             )
         return w1, w2, final_rep
 

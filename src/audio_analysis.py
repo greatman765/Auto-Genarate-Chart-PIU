@@ -454,7 +454,7 @@ class AudioAnalyzer:
 
         if len(cleaned) <= 1:
             if log_fn:
-                log_fn(f"[MULTI-BPM] Bài hát giữ đều 1 BPM ổn định ({base_bpm:.2f} BPM).")
+                log_fn(f"[MULTI-BPM] Track holds a steady single BPM ({base_bpm:.2f} BPM).")
             return [(0.0, float(base_bpm))]
 
         # Tinh chỉnh chính xác BPM của từng đoạn về độ phân giải 0.01 BPM & khóa vào vạch khuôn 4 beat
@@ -505,7 +505,7 @@ class AudioAnalyzer:
 
         if log_fn:
             seg_txt = ", ".join(f"Beat {b:.0f}={v:.2f}" for b, v in refined_bpms)
-            log_fn(f"[MULTI-BPM] Phát hiện {len(refined_bpms)} mốc đổi BPM thật: {seg_txt}")
+            log_fn(f"[MULTI-BPM] Detected {len(refined_bpms)} BPM changes: {seg_txt}")
         return refined_bpms
 
     def analyze(
@@ -519,15 +519,15 @@ class AudioAnalyzer:
         if progress_cb:
             progress_cb(12)
         if log_fn:
-            log_fn("[1/5] Đang giải mã file âm thanh...")
+            log_fn("[1/5] Decoding audio file...")
         y, sr = librosa.load(audio_path, sr=self.sr, mono=True)
         duration = float(librosa.get_duration(y=y, sr=sr))
 
-        # Tách dải Trống (Percussive) và Giai điệu (Harmonic)
+        # Separate percussive and harmonic streams
         if progress_cb:
             progress_cb(18)
         if log_fn:
-            log_fn(f"[1/5] Đang tách dải Trống & Giai điệu ({duration:.1f}s)...")
+            log_fn(f"[1/5] Separating percussive and harmonic streams ({duration:.1f}s)...")
         y_harm, y_perc = librosa.effects.hpss(y)
 
         # Tính năng lượng tổng, năng lượng trống (Percussive) & giai điệu/vocal (Harmonic)
@@ -546,7 +546,7 @@ class AudioAnalyzer:
 
         # Trích xuất Cao độ giai điệu (Pitch Contour 0.0 -> 1.0) & Chroma 12 bán âm từ nhánh Harmonic sạch trống
         if log_fn:
-            log_fn("[1/5] Đang phân tích đường giai điệu (Pitch Contour) & cấu trúc Điệp khúc (Chroma)...")
+            log_fn("[1/5] Analyzing melody pitch contour and chorus chroma structure...")
         centroid_h = librosa.feature.spectral_centroid(y=y_harm, sr=sr, hop_length=self.hop_length)[0]
         # Chuẩn hóa mượt theo phân vị 10%-90% trên các frame có nhạc (tránh đoạn im lặng kéo lệch)
         active_mask = harm_norm[:len(centroid_h)] > 0.12
@@ -563,7 +563,7 @@ class AudioAnalyzer:
         if progress_cb:
             progress_cb(28)
         if log_fn:
-            log_fn("[1/5] Đang quét Mel-Spectrogram DDC đa dải tần & dò BPM/Offset Kick...")
+            log_fn("[1/5] Scanning multi-band DDC Mel-Spectrogram and detecting BPM/kick offset...")
         onset_activation, kick_flux, snare_flux, hihat_flux, _ = self.extract_ddc_multiband_fluxes(
             y, hop_length=self.hop_length
         )
@@ -578,7 +578,7 @@ class AudioAnalyzer:
         detected_bpms: Optional[List[Tuple[float, float]]] = None
         if detect_multi_bpm and target_bpm is None:
             if log_fn:
-                log_fn("[1/5] Đang quét đổi BPM thật giữa bài (Multi-BPM)...")
+                log_fn("[1/5] Scanning for mid-track BPM changes (Multi-BPM)...")
             detected_bpms = self.detect_multi_bpms(y, det_bpm, best_offset, log_fn=log_fn)
             if detected_bpms:
                 det_bpm = float(detected_bpms[0][1])
@@ -904,15 +904,16 @@ class AudioAnalyzer:
         window_sec: float = 0.032,
     ) -> np.ndarray:
         """
-        Trích xuất lưới đặc trưng bắt beat chuẩn DDC (Dance Dance Convolution) trên từng vạch 1/16:
-        Trả về mảng shape (total_measures * 16, 4) với 4 kênh chuẩn hóa [0.0 .. 1.0]:
-          - [:, 0] onset_peak : Cường độ đỉnh Onset / Beat thực sự trúng vạch 1/16 này (ưu tiên cực mạnh đỉnh onset_frames)
-          - [:, 1] bass_kick  : Xung Kick / Sub-bass trầm -> ánh xạ xuống hàng dưới (0=↙, 4=↘) và tâm (2=⏹)
-          - [:, 2] high_lead  : Xung Snare / Hi-hat / Vocal-Lead cao -> ánh xạ lên hàng trên (1=↖, 3=↗)
-          - [:, 3] sustain    : Mức ngân giai điệu / vocal không có xung trống -> ưu tiên Hold dài & Anchor Tap-Hold
+        Extract 6-channel DDC feature grid on every 1/16 tick, normalized to [0.0, 1.0]:
+          [:, 0] onset_peak   - beat-locked onset strength
+          [:, 1] bass_kick    - sub-bass / kick flux
+          [:, 2] high_lead    - snare / hi-hat / high lead energy
+          [:, 3] sustain      - harmonic / vocal sustain without percussive attack
+          [:, 4] melody_pitch - normalized melody pitch height (0=low, 1=high)
+          [:, 5] local_rms    - normalized instantaneous loudness for micro-silence & swell detection
         """
         n_ticks = max(0, int(total_measures) * 16)
-        grid = np.zeros((n_ticks, 4), dtype=np.float32)
+        grid = np.zeros((n_ticks, 6), dtype=np.float32)
         if n_ticks == 0 or features is None:
             return grid
 
@@ -924,7 +925,7 @@ class AudioAnalyzer:
         n_frames = len(onset_act)
         half_w = max(1, int(round(window_sec * fr)))
 
-        def _norm_arr(arr):
+        def _norm_arr(arr, pct: float = 98.0):
             if arr is None or len(arr) == 0:
                 return np.zeros(n_frames, dtype=np.float32)
             a = np.asarray(arr, dtype=np.float32)
@@ -932,8 +933,8 @@ class AudioAnalyzer:
                 a = np.pad(a, (0, n_frames - len(a)))
             else:
                 a = a[:n_frames]
-            p98 = float(np.percentile(a, 98)) if np.any(a > 0) else 1.0
-            return np.clip(a / max(1e-5, p98), 0.0, 1.0)
+            p_hi = float(np.percentile(a, pct)) if np.any(a > 0) else 1.0
+            return np.clip(a / max(1e-5, p_hi), 0.0, 1.0)
 
         act_n = _norm_arr(onset_act)
         perc_act_raw = getattr(features, "perc_onset_activation", None)
@@ -946,9 +947,18 @@ class AudioAnalyzer:
         snare_n = _norm_arr(getattr(features, "snare_flux", None))
         hihat_n = _norm_arr(getattr(features, "hihat_flux", None))
         harm_n = _norm_arr(getattr(features, "harmonic_rms_profile", None))
-        pitch_n = _norm_arr(getattr(features, "melody_pitch_profile", None))
+        rms_n = _norm_arr(getattr(features, "rms_profile", None), pct=95.0)
+        pitch_raw = getattr(features, "melody_pitch_profile", None)
+        if pitch_raw is not None and len(pitch_raw) > 0:
+            p_arr = np.asarray(pitch_raw, dtype=np.float32)
+            if len(p_arr) < n_frames:
+                p_arr = np.pad(p_arr, (0, n_frames - len(p_arr)), mode="edge")
+            else:
+                p_arr = p_arr[:n_frames]
+            pitch_n = np.clip(p_arr, 0.0, 1.0)
+        else:
+            pitch_n = np.full(n_frames, 0.5, dtype=np.float32)
 
-        # Đánh dấu các frame đỉnh DDC (onset_frames) vào mặt nạ nhị phân để thưởng bắt beat chính xác từng mili-giây
         peak_mask = np.zeros(n_frames, dtype=np.float32)
         onset_frames = getattr(features, "onset_frames", None)
         if onset_frames is not None and len(onset_frames) > 0:
@@ -968,14 +978,12 @@ class AudioAnalyzer:
             if has_perc_act and pr_arr is not None and f0 < len(pr_arr):
                 loc_pr = float(np.mean(pr_arr[f0:min(f1, len(pr_arr))]))
                 if loc_pr >= 0.34:
-                    # Đoạn có trống: pha mạnh xung trống HPSS để khử gai nhiễu phụ âm giọng hát!
                     local_act = 0.58 * float(np.max(perc_act_n[f0:f1])) + 0.42 * full_local_act
                 else:
                     local_act = full_local_act
             else:
                 local_act = full_local_act
             has_peak = float(np.max(peak_mask[f0:f1]))
-            # DDC onset peak score: vừa sắc nét ở đỉnh onset_frames vừa giữ độ nhạy với transient phụ
             onset_sc = min(1.0, 0.65 * local_act + 0.35 * has_peak)
 
             bass_sc = float(np.max(kick_n[f0:f1]))
@@ -988,11 +996,15 @@ class AudioAnalyzer:
 
             harm_val = float(np.mean(harm_n[f0:f1]))
             sustain_sc = min(1.0, max(0.0, harm_val * (1.0 - 0.85 * local_act)))
+            pitch_val = float(np.mean(pitch_n[f0:f1]))
+            rms_val = float(np.mean(rms_n[f0:f1]))
 
             grid[tk, 0] = onset_sc
             grid[tk, 1] = bass_sc
             grid[tk, 2] = lead_sc
             grid[tk, 3] = sustain_sc
+            grid[tk, 4] = pitch_val
+            grid[tk, 5] = rms_val
 
         return grid
 
