@@ -520,13 +520,13 @@ Trả ĐÚNG JSON: {{"overall_score": 88, "musicality_score": 88, "ergonomics_sc
 "suggested_style": "CALL_AND_RESPONSE_MIRROR"}}]}}"""
 
         fallback_reason = (
-            "Audit local (không gọi API hoặc API lỗi): "
-            + (f"phát hiện {len(local_crits)} vi phạm cơ học."
-               if local_crits else "không phát hiện vi phạm cơ học rõ ràng.")
+            "Local audit: "
+            + (f"detected {len(local_crits)} pacing/mechanical notes."
+               if local_crits else "no major mechanical issues detected.")
         )
         if not api_key or not api_key.strip():
             if log_fn:
-                log_fn("[JUDGE-POST] Không có API key -> dùng local audit.")
+                log_fn("[JUDGE-POST] Running offline local audit.")
             return cls._local_audit_report(local_crits, fallback_reason)
 
         raw_json = None
@@ -567,7 +567,7 @@ Trả ĐÚNG JSON: {{"overall_score": 88, "musicality_score": 88, "ergonomics_sc
                 )
         except Exception as exc:
             if log_fn:
-                log_fn(f"[JUDGE-POST] API lỗi ({exc}) -> dùng local audit.")
+                log_fn(f"[JUDGE-POST] API error ({exc}) -> using local audit.")
 
         if not raw_json or "overall_score" not in raw_json:
             return cls._local_audit_report(local_crits, fallback_reason)
@@ -767,14 +767,14 @@ Trả ĐÚNG JSON: {{"overall_score": 88, "musicality_score": 88, "ergonomics_sc
                             if denom > 0 and abs(n0 - n1) / float(denom) > 0.30:
                                 hi_phrase = p if n0 > n1 else p + 1
                         if hi_phrase is None:
-                            _log(f"[CRITIQUE] PACING M{s_m}-M{e_m}: chênh NPS < 30%, bỏ qua.")
+                            _log(f"[CRITIQUE] PACING M{s_m}-M{e_m}: NPS delta < 30%, skipped.")
                             continue
                         s_m = max(s_m, hi_phrase * 4)
                         e_m = min(e_m, hi_phrase * 4 + 3)
                         if s_m > e_m:
                             continue
                     _thin_16ths(s_m, e_m, issue)
-                    _log(f"[CRITIQUE] {issue} M{s_m}-M{e_m}: làm thưa 1/16.")
+                    _log(f"[CRITIQUE] {issue} M{s_m}-M{e_m}: thinned 1/16 burst.")
 
                 elif issue == "RHYTHM_MISMATCH":
                     to_remove: List[float] = []
@@ -814,21 +814,21 @@ Trả ĐÚNG JSON: {{"overall_score": 88, "musicality_score": 88, "ergonomics_sc
                                 applied.append(f"HOLD_NEEDED: hold lane {lane} M{s_m} ({head_b}->{tail_b})")
                     if not done:
                         regen_set.update(range(s_m, e_m + 1))
-                        _log(f"[CRITIQUE] HOLD_NEEDED M{s_m}-M{e_m}: không đặt được hold an toàn -> regen.")
+                        _log(f"[CRITIQUE] HOLD_NEEDED M{s_m}-M{e_m}: could not place safe hold -> regen.")
 
                 elif issue == "UNDERCHARGED":
                     regen_set.update(range(s_m, e_m + 1))
-                    applied.append(f"UNDERCHARGED: đánh dấu regen M{s_m}-M{e_m}")
-                    _log(f"[CRITIQUE] UNDERCHARGED M{s_m}-M{e_m}: sinh lại với meter cao hơn.")
+                    applied.append(f"UNDERCHARGED: marked regen M{s_m}-M{e_m}")
+                    _log(f"[CRITIQUE] UNDERCHARGED M{s_m}-M{e_m}: regenerating with higher density.")
 
                 else:
-                    _log(f"[CRITIQUE] Bỏ qua issue_type không recognized: {issue}")
+                    _log(f"[CRITIQUE] Ignored unrecognized issue_type: {issue}")
 
             holds_ok, hold_errors = HoldValidator.validate_event_map_holds(working)
             if not holds_ok:
                 for s_m, e_m in all_ranges:
                     regen_set.update(range(s_m, e_m + 1))
-                _log(f"[CRITIQUE] HoldValidator lỗi sau repair ({hold_errors[:2]}) -> revert toàn bộ.")
+                _log(f"[CRITIQUE] HoldValidator check failed after repair ({hold_errors[:2]}) -> reverted.")
                 return dict(event_map), [], regen_set
 
             # Kiểm tra an toàn cơ học chân sau khi cắt tỉa/snap nốt để không làm hỏng crossover unwind
@@ -849,7 +849,7 @@ Trả ĐÚNG JSON: {{"overall_score": 88, "musicality_score": 88, "ergonomics_sc
                         if not ok_f:
                             for s_m, e_m in all_ranges:
                                 regen_set.update(range(s_m, e_m + 1))
-                            _log(f"[CRITIQUE] Repair làm hỏng cơ học chân tại beat {wb:.2f} ({rsn_f}) -> revert & regen.")
+                            _log(f"[CRITIQUE] Repair broke foot mechanics at beat {wb:.2f} ({rsn_f}) -> reverted & regen.")
                             return dict(event_map), [], regen_set
                         f_state = nxt_f
 
@@ -857,5 +857,5 @@ Trả ĐÚNG JSON: {{"overall_score": 88, "musicality_score": 88, "ergonomics_sc
         except Exception as exc:
             for s_m, e_m in all_ranges:
                 regen_set.update(range(s_m, e_m + 1))
-            _log(f"[CRITIQUE] Exception khi áp critique: {exc} -> revert.")
+            _log(f"[CRITIQUE] Exception applying critique: {exc} -> reverted.")
             return dict(event_map), [], regen_set

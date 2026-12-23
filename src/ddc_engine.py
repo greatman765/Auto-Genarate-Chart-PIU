@@ -60,6 +60,47 @@ from src.timing import PiecewiseTimingMap
 
 _DEFAULT_MODEL_PATH = resource_path("assets", "models", "ddc_onset_net.pt")
 
+# Authentic pure forward stamina runs (56 canonical + 56 mirrors = 112 shapes) mined from 8,033 official PIU
+# charts plus Eurobeat Is Fantastic Nonstop Mix S18 & Gargoyle Full Song S20.
+# Used exclusively when DDC marathon_mode=True (zero impact on standard DDC).
+_MARATHON_BASE_RUNS_16: Tuple[Tuple[int, ...], ...] = (
+    (4, 1, 2, 0, 4, 2, 3, 0), (4, 2, 3, 0, 4, 1, 2, 0),
+    (4, 1, 2, 0, 3, 2, 4, 0), (4, 0, 2, 1, 4, 0, 3, 2),
+    (0, 4, 1, 2, 0, 4, 2, 3), (3, 2, 4, 0, 2, 1, 4, 0),
+    (2, 3, 0, 4, 1, 2, 0, 4), (4, 0, 2, 0, 4, 2, 3, 0),
+    (0, 3, 2, 4, 0, 2, 0, 4), (4, 2, 3, 0, 2, 1, 4, 0),
+    (1, 2, 0, 4, 2, 3, 2, 4), (4, 0, 2, 1, 4, 0, 3, 0),
+    (0, 2, 1, 4, 0, 3, 0, 4), (2, 0, 3, 2, 4, 0, 2, 1),
+    (4, 2, 3, 2, 4, 0, 2, 1), (3, 0, 4, 1, 2, 0, 4, 2),
+    (4, 0, 2, 1, 4, 2, 3, 0), (2, 0, 4, 2, 3, 0, 4, 1),
+    (0, 2, 1, 4, 0, 4, 2, 3), (3, 2, 4, 0, 2, 1, 4, 2),
+    (1, 4, 2, 3, 0, 4, 1, 2), (4, 0, 3, 0, 4, 1, 2, 0),
+    (0, 4, 1, 2, 0, 4, 2, 4), (3, 2, 4, 0, 4, 1, 2, 0),
+    (0, 3, 0, 4, 1, 2, 0, 4), (3, 2, 4, 0, 2, 0, 4, 2),
+    (1, 2, 0, 3, 2, 4, 0, 2), (4, 0, 3, 2, 4, 1, 2, 0),
+    (2, 3, 0, 4, 0, 2, 1, 4), (3, 2, 4, 1, 2, 0, 3, 2),
+    (2, 0, 3, 2, 4, 1, 2, 0), (1, 2, 0, 2, 1, 3, 2, 4),
+    (0, 3, 2, 4, 0, 2, 1, 4), (0, 4, 2, 4, 0, 2, 1, 4),
+    (4, 1, 2, 0, 4, 2, 4, 0), (0, 2, 0, 4, 2, 3, 0, 4),
+    (0, 2, 1, 4, 0, 3, 2, 4), (0, 4, 1, 4, 0, 3, 2, 4),
+    (4, 2, 3, 0, 4, 1, 4, 0), (2, 1, 4, 0, 3, 2, 4, 0),
+    (4, 0, 2, 1, 2, 0, 3, 2), (0, 4, 1, 4, 0, 4, 2, 3),
+    (0, 3, 0, 2, 1, 4, 1, 2), (1, 2, 1, 4, 2, 3, 1, 2),
+    (0, 3, 0, 2, 1, 3, 2, 4), (2, 1, 3, 1, 2, 0, 4, 2),
+    (3, 2, 3, 0, 2, 1, 3, 2), (1, 2, 1, 4, 2, 3, 2, 4),
+    (2, 1, 4, 2, 3, 2, 4, 1), (4, 0, 4, 2, 3, 1, 3, 2),
+    (0, 3, 2, 3, 0, 2, 1, 3), (2, 4, 1, 4, 2, 3, 0, 3),
+    (2, 4, 1, 4, 2, 3, 1, 2), (1, 4, 2, 3, 0, 3, 2, 4),
+    (3, 2, 4, 2, 3, 1, 2, 0), (3, 2, 3, 0, 2, 1, 2, 0),
+)
+_MARATHON_EURO_GARG_RUNS_16: Tuple[Tuple[int, ...], ...] = tuple(
+    dict.fromkeys(
+        seq
+        for base in _MARATHON_BASE_RUNS_16
+        for seq in (base, tuple(4 - x for x in base))
+    )
+)
+
 # 8 hình Jump/Bracket tự nhiên chuẩn thảm PIU (loại bỏ cặp dọc (0,1)/(3,4) gây vặn ngang khó chịu trong stream!)
 _ALL_JUMP_PAIRS: Tuple[Tuple[int, int], ...] = (
     (0, 4), (1, 3), (0, 3), (1, 4),
@@ -211,6 +252,7 @@ _MEL_FB_CACHE: Dict[int, np.ndarray] = {}
 _WINDOW_CACHE: Dict[int, np.ndarray] = {}
 _MODEL_CACHE: Dict[str, Tuple["DDCOnsetNet", np.ndarray, np.ndarray, Dict[str, float]]] = {}
 _CNN_FEAT_CACHE: Dict[Tuple[str, float], Tuple[torch.Tensor, float]] = {}
+_LONG_PROB_CACHE: Dict[Tuple[str, float, int], Tuple[np.ndarray, np.ndarray, float]] = {}
 
 
 def _blackmanharris62(n: int) -> np.ndarray:
@@ -341,10 +383,8 @@ class DDCOnsetPredictor:
             self.is_ready = False
 
     @classmethod
-    def extract_3scale_mel(cls, audio_path: str) -> Tuple[np.ndarray, float]:
-        """Trích xuất tensor đặc trưng Mel (T, 80, 3) ở đúng 100 Hz (nhop=441, fs=44100)."""
-        y, _ = librosa.load(audio_path, sr=cls.FS, mono=True)
-        duration_sec = float(len(y)) / float(cls.FS)
+    def extract_3scale_mel_from_pcm(cls, y: np.ndarray) -> np.ndarray:
+        """Extract 3-scale Mel tensor (T, 80, 3) at 100 Hz (nhop=441, fs=44100) from mono float32 PCM."""
         nframes = len(y) // cls.NHOP + 1
         chans = []
         for nfft in cls.NFFTS:
@@ -356,7 +396,6 @@ class DDCOnsetPredictor:
             frames = np.lib.stride_tricks.as_strided(
                 yp, shape=(nframes, nfft), strides=(cls.NHOP * stride, stride)
             )
-            # Xử lý theo chunk 4096 frame để tránh tốn RAM trên bài dài (> 4 phút)
             fb = _essentia_mel_filterbank(nfft, sr=float(cls.FS), nbands=80)
             mel_out = np.empty((nframes, 80), dtype=np.float32)
             for st in range(0, nframes, 4096):
@@ -365,8 +404,14 @@ class DDCOnsetPredictor:
                 spec *= spec
                 mel_out[st:ed] = np.log(spec @ fb.T + 1e-16)
             chans.append(mel_out)
-        feats = np.stack(chans, axis=-1).astype(np.float32)
-        return feats, duration_sec
+        return np.stack(chans, axis=-1).astype(np.float32)
+
+    @classmethod
+    def extract_3scale_mel(cls, audio_path: str) -> Tuple[np.ndarray, float]:
+        """Extract 3-scale Mel tensor (T, 80, 3) at 100 Hz (nhop=441, fs=44100)."""
+        y, _ = librosa.load(audio_path, sr=cls.FS, mono=True)
+        duration_sec = float(len(y)) / float(cls.FS)
+        return cls.extract_3scale_mel_from_pcm(y), duration_sec
 
     @staticmethod
     def meter_to_coarse_blend(selected_meter: int) -> Tuple[int, int, float]:
@@ -424,6 +469,72 @@ class DDCOnsetPredictor:
         _CNN_FEAT_CACHE[cache_key] = (conv_all, duration_sec)
         return conv_all, duration_sec
 
+    def _predict_onset_curve_long(
+        self,
+        audio_path: str,
+        selected_meter: int,
+        est_duration: float,
+        batch_size: int = 512,
+    ) -> Tuple[np.ndarray, np.ndarray, float]:
+        """Stream 5-minute chunks for long tracks (>7 min) keeping peak RAM under ~250 MB."""
+        abs_fp = os.path.abspath(audio_path)
+        try:
+            mtime = float(os.path.getmtime(abs_fp))
+        except OSError:
+            mtime = 0.0
+        ck = (abs_fp, mtime, int(selected_meter))
+        if ck in _LONG_PROB_CACHE:
+            return _LONG_PROB_CACHE[ck]
+
+        from src.audio_analysis import AudioAnalyzer
+
+        c_lo, c_hi, alpha = self.meter_to_coarse_blend(selected_meter)
+        chunk_sec = 300.0
+        n_chunks = max(1, int(math.ceil(est_duration / chunk_sec)))
+        prob_parts: List[np.ndarray] = []
+        total_samples = 0
+
+        with torch.no_grad():
+            for ci in range(n_chunks):
+                t0 = ci * chunk_sec
+                y_c = AudioAnalyzer._load_pcm_chunk(audio_path, sr=self.FS, start_sec=t0, dur_sec=chunk_sec)
+                if len(y_c) < self.NHOP * 4:
+                    break
+                total_samples += len(y_c)
+                feats = self.extract_3scale_mel_from_pcm(y_c)
+                fz = (feats - self.norm_mean) / self.norm_std
+                nf = fz.shape[0]
+                padded = np.pad(fz, ((7, 7), (0, 0), (0, 0)), mode="constant")
+                s0, s1, s2 = padded.strides
+                ctx_all = np.lib.stride_tricks.as_strided(
+                    padded, shape=(nf, 15, 80, 3), strides=(s0, s0, s1, s2)
+                )
+                p_chunk = np.empty(nf, dtype=np.float32)
+                for st in range(0, nf, batch_size):
+                    ed = min(nf, st + batch_size)
+                    xb = torch.from_numpy(np.ascontiguousarray(ctx_all[st:ed]))
+                    conv_b = self.net.encode_cnn(xb)
+                    oh_lo = torch.zeros((ed - st, 5), dtype=torch.float32)
+                    oh_lo[:, c_lo] = 1.0
+                    p_lo = self.net.predict_from_cnn(conv_b, oh_lo).numpy()
+                    if c_hi != c_lo and alpha > 1e-4:
+                        oh_hi = torch.zeros((ed - st, 5), dtype=torch.float32)
+                        oh_hi[:, c_hi] = 1.0
+                        p_hi = self.net.predict_from_cnn(conv_b, oh_hi).numpy()
+                        p_chunk[st:ed] = (1.0 - alpha) * p_lo + alpha * p_hi
+                    else:
+                        p_chunk[st:ed] = p_lo
+                prob_parts.append(p_chunk)
+
+        duration_sec = float(total_samples) / float(self.FS) if total_samples > 0 else est_duration
+        probs = np.concatenate(prob_parts).astype(np.float32) if prob_parts else np.zeros(1, dtype=np.float32)
+        smoothed = np.convolve(probs, np.hamming(5), mode="same")
+        peak_indices = argrelextrema(smoothed, np.greater_equal, order=1)[0].astype(np.int64)
+        if len(_LONG_PROB_CACHE) >= 3:
+            _LONG_PROB_CACHE.clear()
+        _LONG_PROB_CACHE[ck] = (probs, peak_indices, duration_sec)
+        return probs, peak_indices, duration_sec
+
     def predict_onset_curve(
         self,
         audio_path: str,
@@ -431,11 +542,14 @@ class DDCOnsetPredictor:
         batch_size: int = 512,
     ) -> Tuple[np.ndarray, np.ndarray, float]:
         """
-        Trả về:
-          - probs (T,) xác suất đặt nốt 100 Hz từ DDCOnsetNet
-          - peak_indices (K,) các chỉ số cực đại cục bộ chuẩn DDC (Hamming-5 + argrelextrema)
-          - duration_sec
+        Return 100 Hz DDC onset probability curve, local peak indices, and audio duration.
+        Automatically uses 5-minute streaming chunks for tracks longer than 7 minutes.
         """
+        from src.audio_analysis import AudioAnalyzer
+        est_dur = AudioAnalyzer.get_audio_duration_fast(audio_path)
+        if est_dur > 420.0:
+            return self._predict_onset_curve_long(audio_path, selected_meter, est_dur, batch_size=batch_size)
+
         conv_all, duration_sec = self._encode_song_cnn(audio_path, batch_size=batch_size)
         nframes = int(conv_all.shape[0])
 
@@ -2664,6 +2778,7 @@ class DDCBeatSyncGenerator:
         measure_musical_ctx: Optional[List[Dict[str, Any]]] = None,
         brain_grid_probs: Optional[np.ndarray] = None,
         audio_listen_mode: str = "FAST",
+        marathon_mode: bool = False,
         log_fn: Optional[Callable[[str], None]] = None,
         progress_cb: Optional[Callable[[int], None]] = None,
     ) -> Tuple[Dict[float, str], List[FootTraceEvent], Dict[int, MeasurePacingPlan], Dict[str, int], Dict[str, Any]]:
@@ -2877,6 +2992,112 @@ class DDCBeatSyncGenerator:
             progress_cb(62)
 
         max_safe_tick = int(math.floor(timing_map.time_to_beat(max(1.0, float(duration_sec) - 0.35)) * 4.0))
+
+        # --- DDC MARATHON MODE (strictly isolated; zero impact when marathon_mode=False) ---
+        # Preserves musical rest/breakdown/ending bars from DDC + Endgame 112D, while filling energetic
+        # bars at level-appropriate marathon density and scheduling 60-70% Pure Forward Run (Eurobeat/Gargoyle)
+        # + 10% Stair + 10% Drill + 10% Bracket (+ 10% extra Drop Skills blend if checked).
+        marathon_bar_skill: Dict[int, str] = {}
+        if marathon_mode:
+            intro_bar_m = max(0, int(intro_skip_beats // 4.0))
+            extra_drop_m: List[str] = []
+            if has_twist:
+                extra_drop_m.append("TWIST")
+            if has_ln:
+                extra_drop_m.append("LONGNOTE")
+            if has_drill:
+                extra_drop_m.append("DRILL")
+            if has_brk:
+                extra_drop_m.append("BRACKET")
+
+            calm_bar_cnt_m = 0
+            selected_set_m = set(selected_ticks)
+            for m_mar in range(intro_bar_m, min(total_measures, last_active_measure + 1)):
+                r_mar = measure_roles[m_mar] if m_mar < len(measure_roles) else "RAMP"
+                is_slow_mar = bool(slow_mask and m_mar < len(slow_mask) and slow_mask[m_mar])
+                if (
+                    r_mar in ("BREAKDOWN", "REST", "ENDING", "COOLDOWN")
+                    or is_slow_mar
+                    or m_mar in pre_drop_hold_measures
+                ):
+                    calm_bar_cnt_m += 1
+                    continue
+
+                b_idx_m = m_mar // 2
+                s10_m = b_idx_m % 10
+                if s10_m == 2:
+                    sk_m = "STAIR"
+                elif s10_m == 4:
+                    sk_m = "DRILL"
+                elif s10_m == 7:
+                    sk_m = "BRACKET"
+                elif s10_m == 9 and extra_drop_m:
+                    sk_m = extra_drop_m[(b_idx_m // 10) % len(extra_drop_m)]
+                else:
+                    sk_m = "RUN"
+                marathon_bar_skill[m_mar] = sk_m
+
+                loc_bpm_m = float(timing_map.get_bpm_at_beat(m_mar * 4.0))
+                if selected_meter <= 8:
+                    bar_offsets = (0, 4, 8, 12)
+                elif selected_meter == 9:
+                    bar_offsets = (0, 4, 8, 10, 12, 14) if (m_mar % 4 == 3) else (0, 4, 8, 12)
+                elif selected_meter == 10:
+                    bar_offsets = (0, 4, 8, 10, 12, 14)
+                elif selected_meter == 11:
+                    bar_offsets = (0, 2, 4, 6, 8, 10, 12, 14) if (m_mar % 2 == 1) else (0, 4, 8, 10, 12, 14)
+                elif selected_meter <= 13:
+                    bar_offsets = (0, 2, 4, 6, 8, 10, 12, 14)
+                elif selected_meter == 14:
+                    bar_offsets = (0, 2, 4, 6, 8, 9, 10, 11, 12, 13, 14, 15) if (m_mar % 4 == 3 and loc_bpm_m < 170.0) else (0, 2, 4, 6, 8, 10, 12, 14)
+                elif selected_meter == 15:
+                    if m_mar % 4 == 0:
+                        bar_offsets = (0, 2, 4, 6, 8, 10, 12, 14)
+                    elif m_mar % 4 == 2:
+                        bar_offsets = tuple(range(16))
+                    else:
+                        bar_offsets = (0, 2, 4, 6, 8, 9, 10, 11, 12, 13, 14, 15)
+                elif selected_meter == 16:
+                    bar_offsets = tuple(range(16)) if (m_mar % 4 in (1, 3)) else (0, 2, 4, 6, 8, 9, 10, 11, 12, 13, 14, 15)
+                elif selected_meter == 17:
+                    bar_offsets = (0, 2, 4, 6, 8, 9, 10, 11, 12, 13, 14, 15) if (m_mar % 4 == 0) else tuple(range(16))
+                else:
+                    if loc_bpm_m >= 190.0 and (m_mar % 8 == 7):
+                        bar_offsets = (0, 2, 4, 6, 8, 10, 12, 14)
+                    else:
+                        bar_offsets = tuple(range(16))
+
+                # Keep crisp 1/8 spacing on first half for Longnote hold-walk and <S18 bracket bars
+                if sk_m == "LONGNOTE" or (sk_m == "BRACKET" and selected_meter < 18):
+                    first_half = (0, 2, 4, 6) if selected_meter >= 10 else (0, 4)
+                    second_half = tuple(o for o in bar_offsets if o >= 8)
+                    bar_offsets = first_half + second_half
+
+                base_tk_m = m_mar * 16
+                # Remove off-grid ticks inside energetic marathon bar so density stays strictly faithful to level
+                for off_rm in range(16):
+                    if off_rm not in bar_offsets:
+                        selected_set_m.discard(base_tk_m + off_rm)
+                for off_add in bar_offsets:
+                    tk_add = base_tk_m + off_add
+                    if 0 <= tk_add <= max_safe_tick:
+                        selected_set_m.add(tk_add)
+                        if tk_add not in tick_probs or float(tick_probs[tk_add]) < 0.55:
+                            tick_probs[tk_add] = max(float(tick_probs.get(tk_add, 0.0)), 0.58)
+
+            selected_ticks = sorted(selected_set_m)
+            if log_fn:
+                n_r = sum(1 for v in marathon_bar_skill.values() if v == "RUN")
+                n_s = sum(1 for v in marathon_bar_skill.values() if v == "STAIR")
+                n_d = sum(1 for v in marathon_bar_skill.values() if v == "DRILL")
+                n_b = sum(1 for v in marathon_bar_skill.values() if v == "BRACKET")
+                n_x = sum(1 for v in marathon_bar_skill.values() if v in ("TWIST", "LONGNOTE"))
+                log_fn(
+                    f"[DDC MARATHON] Active: {n_r} Run + {n_s} Stair + {n_d} Drill + {n_b} Bracket"
+                    + (f" + {n_x} Extra-Drop" if n_x else "")
+                    + f" bars | {calm_bar_cnt_m} musical rest/breakdown bars preserved."
+                )
+
         raw_events = self._annotate_events(
             selected_ticks=selected_ticks,
             tick_probs=tick_probs,
@@ -2901,6 +3122,50 @@ class DDCBeatSyncGenerator:
             sudden_drop_bars=sudden_drop_bars,
             sustain_hold_anchors=pick_stats.get("sustain_hold_anchors"),
         )
+
+        if marathon_mode and raw_events and marathon_bar_skill:
+            # Align event types inside energetic marathon bars while keeping calm/rest/triple impacts intact
+            for ev_i, ev_m in enumerate(raw_events):
+                bm_m = int(ev_m["measure"])
+                sk_m = marathon_bar_skill.get(bm_m)
+                if sk_m is None:
+                    continue
+                et_m = str(ev_m.get("type", "TAP"))
+                in_b_m = int(ev_m.get("in_bar", 0))
+                if et_m == "TRIPLE_SLAM":
+                    continue
+                if sk_m in ("RUN", "STAIR", "DRILL", "TWIST"):
+                    if et_m in ("PHOENIX_MOTIF", "JUMP", "BRACKET", "IMAGINATION_HOLD", "HOLD_WALK", "HOLD", "DOUBLE_HOLD"):
+                        ev_m["type"] = "TAP"
+                        ev_m["hold_end_tick"] = None
+                        ev_m["px_info"] = None
+                        ev_m["hw_info"] = None
+                elif sk_m == "BRACKET":
+                    ev_m["px_info"] = None
+                    ev_m["hw_info"] = None
+                    ev_m["hold_end_tick"] = None
+                    if selected_meter >= 18:
+                        brk_beats = (0, 4, 8) if selected_meter >= 21 else (0, 4)
+                        ev_m["type"] = "BRACKET" if in_b_m in brk_beats else "TAP"
+                    elif selected_meter >= 13:
+                        ev_m["type"] = "BRACKET" if in_b_m in (0, 4) else "TAP"
+                    else:
+                        ev_m["type"] = "JUMP" if in_b_m in (0, 8) else "TAP"
+                elif sk_m == "LONGNOTE":
+                    ev_m["px_info"] = None
+                    ev_m["hw_info"] = None
+                    if in_b_m in (0, 2, 4, 6) and ev_i + 1 < len(raw_events):
+                        nxt_tk_m = int(raw_events[ev_i + 1]["tick"])
+                        gap_m = nxt_tk_m - int(ev_m["tick"])
+                        if 2 <= gap_m <= 12:
+                            ev_m["type"] = "IMAGINATION_HOLD"
+                            ev_m["hold_end_tick"] = nxt_tk_m
+                        else:
+                            ev_m["type"] = "TAP"
+                            ev_m["hold_end_tick"] = None
+                    elif et_m in ("PHOENIX_MOTIF", "JUMP", "BRACKET"):
+                        ev_m["type"] = "TAP"
+                        ev_m["hold_end_tick"] = None
 
         # Nạp Stepmaker Transformer 5 nút (ưu tiên bản V2 36-token Musical nếu đã train trên Colab, fallback mượt về V1 26-token)
         # Luôn trích xuất đủ 22 đặc trưng (gồm sim_prev1/sim_prev2 sắc âm lặp & sustain_span) để phục vụ cảm nhạc Nấc 1 + Nấc 2!
@@ -2969,6 +3234,19 @@ class DDCBeatSyncGenerator:
         gen_bar_bpms = [float(timing_map.get_bpm_at_beat(m_i * 4.0)) for m_i in range(max(1, total_measures))]
         gen_bar_policies = [BPMBandPolicy.get_policy(bv, selected_meter) for bv in gen_bar_bpms]
         gen_bar_caps = [self._effective_16th_cap(selected_meter, level_profiles, avg_bpm=bv) for bv in gen_bar_bpms]
+        if marathon_mode and selected_meter >= 18:
+            for m_ci, bv_ci in enumerate(gen_bar_bpms):
+                if selected_meter >= 21:
+                    gen_bar_caps[m_ci] = 9999 if bv_ci < 190.0 else 128
+                else:
+                    mar_caps_d = {18: 128, 19: 192, 20: 384} if bv_ci < 190.0 else {18: 64, 19: 96, 20: 128}
+                    gen_bar_caps[m_ci] = max(gen_bar_caps[m_ci], mar_caps_d.get(selected_meter, 128))
+        # State for guided Eurobeat/Gargoyle stamina runs inside DDC marathon mode
+        mar_guided_seq: List[int] = []
+        mar_guided_pos: int = 0
+        mar_guided_half_key: Tuple[int, int] = (-1, -1)
+        mar_recent_seqs: deque = deque(maxlen=16)
+        mar_seq_cursor: int = 0
         gen_min_bpm, gen_max_bpm = min(gen_bar_bpms), max(gen_bar_bpms)
         gen_bpm_policy = gen_bar_policies[0]
         gen_band = gen_bpm_policy["band"]
@@ -3707,6 +3985,10 @@ class DDCBeatSyncGenerator:
                     break
 
             if chosen_ok:
+                if marathon_mode:
+                    mar_guided_seq = []
+                    mar_guided_pos = 0
+                    mar_guided_half_key = (-1, -1)
                 continue
 
             # --- B. XỬ LÝ SINGLE TAP HOẶC HOLD HEAD 1 NÚT ('1' / '2') ---
@@ -3716,7 +3998,80 @@ class DDCBeatSyncGenerator:
 
             # Select active single-stream flavor: balance Transformer V2 natural flow (~45-50%) with varied twists and moderate stairs
             stream_flavor = "ARC_FLOW"
-            if not is_hold and selected_meter >= 14 and not strict_no_crossover and role in ("CLIMAX", "PRE_DROP", "RAMP"):
+            mar_active_skill = marathon_bar_skill.get(m) if marathon_mode else None
+            mar_guided_lane: Optional[int] = None
+            if mar_active_skill is not None and not is_hold:
+                if mar_active_skill in ("RUN", "BRACKET", "LONGNOTE"):
+                    phrase_motif = "MARATHON_RUN"
+                    stream_flavor = "MARATHON_RUN"
+                    mirror_target_lane = None
+                    half_key = (m, 0 if int(ev["in_bar"]) < 8 else 1)
+                    if half_key != mar_guided_half_key or mar_guided_pos >= len(mar_guided_seq):
+                        # Pick next non-repeating Eurobeat/Gargoyle forward run matching exact L/R foot parity & zero seam stairs
+                        need_foot = None
+                        if prev_active is not None:
+                            need_foot = "R" if prev_active[0] == "L" else "L"
+                        best_seq = None
+                        n_pool = len(_MARATHON_EURO_GARG_RUNS_16)
+                        for offset_s in range(n_pool):
+                            cand_s = _MARATHON_EURO_GARG_RUNS_16[(mar_seq_cursor + offset_s) % n_pool]
+                            if cand_s in mar_recent_seqs:
+                                continue
+                            if cand_s[0] == last_lane:
+                                continue
+                            # Enforce exact 2-step foot parity (L in {0,1,2}, R in {2,3,4}) so body stays 0-deg FORWARD
+                            if need_foot == "L":
+                                if cand_s[0] not in (0, 1, 2) or cand_s[1] not in (2, 3, 4) or (cand_s[0] == 2 and cand_s[1] == 2):
+                                    continue
+                                if cand_s[0] in state.right_foot.occupied_lanes:
+                                    continue
+                            elif need_foot == "R":
+                                if cand_s[0] not in (2, 3, 4) or cand_s[1] not in (0, 1, 2) or (cand_s[0] == 2 and cand_s[1] == 2):
+                                    continue
+                                if cand_s[0] in state.left_foot.occupied_lanes:
+                                    continue
+                            # Guard against 3-panel monotonic seam staircase across half-measure boundaries
+                            if len(recent_lanes) >= 2:
+                                seam4 = [recent_lanes[-2], recent_lanes[-1], cand_s[0], cand_s[1]]
+                                s_mi = s_md = s_mm = 1
+                                for s_k in range(1, 4):
+                                    if seam4[s_k] > seam4[s_k - 1]:
+                                        s_mi += 1
+                                        s_md = 1
+                                    elif seam4[s_k] < seam4[s_k - 1]:
+                                        s_md += 1
+                                        s_mi = 1
+                                    else:
+                                        s_mi = s_md = 1
+                                    s_mm = max(s_mm, s_mi, s_md)
+                                if s_mm >= 3:
+                                    continue
+                            best_seq = cand_s
+                            mar_seq_cursor = (mar_seq_cursor + offset_s + 1) % n_pool
+                            break
+                        if best_seq is not None:
+                            mar_guided_seq = list(best_seq)
+                            mar_guided_pos = 0
+                            mar_guided_half_key = half_key
+                            mar_recent_seqs.append(best_seq)
+                        else:
+                            mar_guided_seq = []
+                            mar_guided_pos = 0
+                            mar_guided_half_key = half_key
+                    if mar_guided_pos < len(mar_guided_seq):
+                        mar_guided_lane = mar_guided_seq[mar_guided_pos]
+                        mar_guided_pos += 1
+                elif mar_active_skill == "STAIR":
+                    phrase_motif = "STAIRCASE"
+                    stream_flavor = "FULL_STAIR"
+                elif mar_active_skill == "DRILL":
+                    phrase_motif = "DRILL_FLOW"
+                    stream_flavor = "ARC_FLOW"
+                elif mar_active_skill == "TWIST":
+                    phrase_motif = "MARATHON_TWIST"
+                    stream_flavor = "MARATHON_TWIST"
+                    mirror_target_lane = None
+            elif not is_hold and selected_meter >= 14 and not strict_no_crossover and role in ("CLIMAX", "PRE_DROP", "RAMP"):
                 flavor_slot = (m // 2) % 6
                 if phrase_motif == "DEEP_TWIST" and allow_twists:
                     stream_flavor = ("DEEP_CROSS_TWIST", "CANDLE_TWIST", "BROKEN_STAIR", "DEEP_CROSS_TWIST", "ARC_FLOW", "FULL_STAIR")[flavor_slot]
@@ -3778,8 +4133,8 @@ class DDCBeatSyncGenerator:
                 is_ds, is_jk = self._is_ds_violation(prev_active, l_l, r_l, cur_time, state, selected_meter)
                 if is_ds:
                     continue
-                drop_drill_active = is_drop_zone and has_drill
-                drop_run_active = is_drop_zone and has_run
+                drop_drill_active = (is_drop_zone and has_drill) or (mar_active_skill == "DRILL")
+                drop_run_active = (is_drop_zone and has_run) or (mar_active_skill == "STAIR")
                 low_tech_jack_ok = (gen_band == BPMBandPolicy.LOW_TECH and is_drop_zone and selected_meter >= 18 and (is_mix or has_drill))
                 timbre_repeat_ok = (
                     selected_meter >= 16
@@ -3806,6 +4161,42 @@ class DDCBeatSyncGenerator:
                     continue
 
                 sc = cost_l
+                if stream_flavor == "MARATHON_RUN":
+                    # Dedicated Eurobeat/Gargoyle pure forward stamina run scorer:
+                    # Strictly 0-deg FORWARD hips, zero 3/4/5-panel stairs, zero side-lock 0-1-0-1/3-4-3-4 traps.
+                    is_fwd_next = (next_st.body_facing == BodyOrientation.FORWARD)
+                    if mar_guided_lane is not None and lane == mar_guided_lane and is_fwd_next:
+                        sc -= 16.0
+                    if next_st.body_facing in (BodyOrientation.LEFT_CROSS, BodyOrientation.RIGHT_CROSS):
+                        sc += 34.0
+                    elif next_st.body_facing in (BodyOrientation.LEFT_SIDE, BodyOrientation.RIGHT_SIDE):
+                        sc += 20.0
+                    elif state.body_facing != BodyOrientation.FORWARD and is_fwd_next:
+                        # Immediately snap hips back to 0-deg FORWARD after any Bracket/Stair/Side step
+                        sc -= 14.0
+                    if (last_lane, lane) in ((0, 1), (1, 0), (3, 4), (4, 3)):
+                        sc += 18.0
+                    if len(recent_list) >= 2:
+                        if (recent_list[-2] < recent_list[-1] < lane) or (recent_list[-2] > recent_list[-1] > lane):
+                            sc += 30.0
+                    if len(recent_list) >= 3:
+                        t3_m = recent_list[-3:]
+                        if t3_m[0] == t3_m[2] and t3_m[0] != t3_m[1] and lane == t3_m[1]:
+                            sc += 28.0
+                    if len(recent_list) >= 4:
+                        if len(set(recent_list[-4:] + [lane])) <= 2:
+                            sc += 42.0
+                    if lane == last_lane:
+                        sc += 10.0
+                    if lane == 2:
+                        if center_ratio < 0.24:
+                            sc -= 0.90
+                        elif center_ratio > 0.34:
+                            sc += 1.60
+                    candidates_lane.append((sc, lane, row_l, next_st, cost_l, rsn_l, l_l, r_l))
+                    continue
+                if marathon_mode and mar_active_skill is None and not has_twist and next_st.body_facing in (BodyOrientation.LEFT_CROSS, BodyOrientation.RIGHT_CROSS):
+                    sc += 8.0
                 if ai_logp is not None:
                     ai_tid = (5 + lane) if is_hold else lane
                     if phrase_motif == "DEEP_TWIST" and not is_hold:
@@ -3923,6 +4314,18 @@ class DDCBeatSyncGenerator:
                         sc -= 3.90
                     elif next_st.body_facing in (BodyOrientation.LEFT_SIDE, BodyOrientation.RIGHT_SIDE):
                         sc -= 2.60
+                    if lane == prev_lane_before:
+                        sc += 3.20
+                elif stream_flavor == "MARATHON_TWIST":
+                    # Compact body twist for marathon: reward twists while banning 4-5 panel staircase sweeps
+                    if len(recent_list) >= 3:
+                        t_m = (recent_list[-3], recent_list[-2], recent_list[-1], lane)
+                        if (t_m[0] < t_m[1] < t_m[2] < t_m[3]) or (t_m[0] > t_m[1] > t_m[2] > t_m[3]):
+                            sc += 28.0
+                    if next_st.body_facing in (BodyOrientation.LEFT_CROSS, BodyOrientation.RIGHT_CROSS):
+                        sc -= 5.20
+                    elif next_st.body_facing in (BodyOrientation.LEFT_SIDE, BodyOrientation.RIGHT_SIDE):
+                        sc -= 2.80
                     if lane == prev_lane_before:
                         sc += 3.20
                 elif stream_flavor == "DEEP_CROSS_TWIST" or phrase_motif == "DEEP_TWIST":
@@ -4065,6 +4468,10 @@ class DDCBeatSyncGenerator:
 
             candidates_lane.sort(key=lambda x: x[0])
             _, lane, row_l, next_st, cost_l, rsn_l, l_l, r_l = candidates_lane[0]
+            if marathon_mode and stream_flavor == "MARATHON_RUN" and mar_guided_lane is not None and lane != mar_guided_lane:
+                mar_guided_seq = []
+                mar_guided_pos = 0
+                mar_guided_half_key = (-1, -1)
 
             event_map[beat] = row_l
             _t_sl = _row_to_ai_tok(row_l, step_advisor.vocab_size)

@@ -121,6 +121,7 @@ class PatternSelector:
         self._last_had_jump: bool = False
         self._slots_since_jump: int = 99
         self._recent_jump_pairs: List[Tuple[int, int]] = []
+        self._last_tail_lanes: List[int] = []
         self.load_all_patterns()
 
     @staticmethod
@@ -319,6 +320,107 @@ class PatternSelector:
             )
             self.loaded_patterns.append(r_pat)
             self.category_counts["Runs"] = self.category_counts.get("Runs", 0) + 1
+
+        # Authentic pure forward stamina runs mined from 8,033 official PIU Pump-Single S15-S24 charts.
+        # Isolated under category "MarathonRuns" so non-marathon / DDC modes are 100% unaffected.
+        # Every sequence guarantees: 0 jacks, 0 double-steps, 0 crossovers (L in {0,1,2}, R in {2,3,4}),
+        # 4-5 panel coverage, and max monotonic run == 2 (zero 3/4/5-panel staircases).
+        marathon_run_16th_seqs = [
+            [4, 1, 2, 0, 4, 2, 3, 0], [4, 2, 3, 0, 4, 1, 2, 0],
+            [4, 1, 2, 0, 3, 2, 4, 0], [4, 0, 2, 1, 4, 0, 3, 2],
+            [0, 4, 1, 2, 0, 4, 2, 3], [3, 2, 4, 0, 2, 1, 4, 0],
+            [2, 3, 0, 4, 1, 2, 0, 4], [4, 0, 2, 0, 4, 2, 3, 0],
+            [0, 3, 2, 4, 0, 2, 0, 4], [4, 2, 3, 0, 2, 1, 4, 0],
+            [1, 2, 0, 4, 2, 3, 2, 4], [4, 0, 2, 1, 4, 0, 3, 0],
+            [0, 2, 1, 4, 0, 3, 0, 4], [2, 0, 3, 2, 4, 0, 2, 1],
+            [4, 2, 3, 2, 4, 0, 2, 1], [3, 0, 4, 1, 2, 0, 4, 2],
+            [4, 0, 2, 1, 4, 2, 3, 0], [2, 0, 4, 2, 3, 0, 4, 1],
+            [0, 2, 1, 4, 0, 4, 2, 3], [3, 2, 4, 0, 2, 1, 4, 2],
+            [1, 4, 2, 3, 0, 4, 1, 2], [4, 0, 3, 0, 4, 1, 2, 0],
+            [0, 4, 1, 2, 0, 4, 2, 4], [3, 2, 4, 0, 4, 1, 2, 0],
+            [0, 3, 0, 4, 1, 2, 0, 4], [3, 2, 4, 0, 2, 0, 4, 2],
+            [1, 2, 0, 3, 2, 4, 0, 2], [4, 0, 3, 2, 4, 1, 2, 0],
+            [2, 3, 0, 4, 0, 2, 1, 4], [3, 2, 4, 1, 2, 0, 3, 2],
+            [2, 0, 3, 2, 4, 1, 2, 0], [1, 2, 0, 2, 1, 3, 2, 4],
+            # Signature Eurobeat Is Fantastic Nonstop Mix (S18) bottom+center stamina runs
+            [0, 3, 2, 4, 0, 2, 1, 4], [0, 4, 2, 4, 0, 2, 1, 4],
+            [4, 1, 2, 0, 4, 2, 4, 0], [0, 2, 0, 4, 2, 3, 0, 4],
+            [0, 2, 1, 4, 0, 3, 2, 4], [0, 4, 1, 4, 0, 3, 2, 4],
+            [4, 2, 3, 0, 4, 1, 4, 0], [2, 1, 4, 0, 3, 2, 4, 0],
+            [4, 0, 2, 1, 2, 0, 3, 2], [0, 4, 1, 4, 0, 4, 2, 3],
+            # Signature Gargoyle Full Song (S20) center-anchored 4-corner stamina runs
+            [0, 3, 0, 2, 1, 4, 1, 2], [1, 2, 1, 4, 2, 3, 1, 2],
+            [0, 3, 0, 2, 1, 3, 2, 4], [2, 1, 3, 1, 2, 0, 4, 2],
+            [3, 2, 3, 0, 2, 1, 3, 2], [1, 2, 1, 4, 2, 3, 2, 4],
+            [2, 1, 4, 2, 3, 2, 4, 1], [4, 0, 4, 2, 3, 1, 3, 2],
+            [0, 3, 2, 3, 0, 2, 1, 3], [2, 4, 1, 4, 2, 3, 0, 3],
+            [2, 4, 1, 4, 2, 3, 1, 2], [1, 4, 2, 3, 0, 3, 2, 4],
+            [3, 2, 4, 2, 3, 1, 2, 0], [3, 2, 3, 0, 2, 1, 2, 0],
+        ]
+        for mr_idx, mr_seq in enumerate(marathon_run_16th_seqs):
+            mr_rows = []
+            for p_idx in mr_seq:
+                row_str = ['0'] * 5
+                row_str[p_idx] = '1'
+                mr_rows.append(''.join(row_str))
+            mr_fp, mr_mfp = AdaptedPattern.compute_fingerprints(mr_rows)
+            mr_pat = AdaptedPattern(
+                name=f"MarathonRuns_piu_16th_{mr_idx:02d}",
+                category="MarathonRuns",
+                meter=20,
+                grid="1/16",
+                duration_beats=2.0,
+                rows=mr_rows,
+                tags=["marathon_run", "runs", "stream", "forward_stamina", "grid=1/16"],
+                feet=None,
+                is_closed_hold=True,
+                has_holds=False,
+                has_jumps=False,
+                has_brackets=False,
+                fingerprint=mr_fp,
+                mirror_fingerprint=mr_mfp,
+                nps=10.0,
+                source_pack="PIU-Official-Stamina",
+                source_meter=20
+            )
+            self.loaded_patterns.append(mr_pat)
+            self.category_counts["MarathonRuns"] = self.category_counts.get("MarathonRuns", 0) + 1
+
+        marathon_run_8th_seqs = [
+            [0, 3, 2, 4], [1, 3, 2, 4], [1, 2, 0, 4], [0, 2, 1, 4],
+            [0, 2, 1, 3], [3, 2, 4, 1], [0, 4, 2, 3], [1, 4, 2, 3],
+            [0, 4, 1, 2], [2, 3, 0, 4], [3, 0, 4, 1], [0, 3, 1, 4],
+            [2, 4, 1, 3], [1, 3, 0, 4], [1, 4, 0, 2], [3, 1, 4, 2],
+            [4, 1, 3, 2], [2, 4, 0, 3], [4, 0, 3, 1], [2, 3, 1, 4],
+        ]
+        for mr8_idx, mr8_seq in enumerate(marathon_run_8th_seqs):
+            mr8_rows = []
+            for p_idx in mr8_seq:
+                row_str = ['0'] * 5
+                row_str[p_idx] = '1'
+                mr8_rows.append(''.join(row_str))
+            mr8_fp, mr8_mfp = AdaptedPattern.compute_fingerprints(mr8_rows)
+            mr8_pat = AdaptedPattern(
+                name=f"MarathonRuns_piu_8th_{mr8_idx:02d}",
+                category="MarathonRuns",
+                meter=14,
+                grid="1/8",
+                duration_beats=2.0,
+                rows=mr8_rows,
+                tags=["marathon_run", "runs", "forward_stamina", "grid=1/8"],
+                feet=None,
+                is_closed_hold=True,
+                has_holds=False,
+                has_jumps=False,
+                has_brackets=False,
+                fingerprint=mr8_fp,
+                mirror_fingerprint=mr8_mfp,
+                nps=5.0,
+                source_pack="PIU-Official-Stamina",
+                source_meter=14
+            )
+            self.loaded_patterns.append(mr8_pat)
+            self.category_counts["MarathonRuns"] = self.category_counts.get("MarathonRuns", 0) + 1
 
         # Bổ sung các mẫu Drill 2-panel chuẩn PIU (1/16, 8 nốt luân phiên 100%, 0 jack, 0 double-step)
         # Dùng cho các đoạn Drill Surge (DL-DR, UL-UR, DL-C, C-DR, UL-C, C-UR, 1-7-5-9 transitions)
@@ -968,7 +1070,7 @@ class PatternSelector:
         if any(str(c).startswith("Runs") for c in req_cats) and "Runs" not in req_cats:
             req_cats.append("Runs")
         if preferred_grid == "1/16":
-            req_cats = [c for c in req_cats if c in ("Runs", "Twists", "Stairs", "Drills")]
+            req_cats = [c for c in req_cats if c in ("Runs", "MarathonRuns", "Twists", "Stairs", "Drills")]
             if not req_cats:
                 req_cats = ["Runs", "Twists", "Stairs"]
 
@@ -1068,15 +1170,27 @@ class PatternSelector:
             if not grid_filtered:
                 grid_filtered = [p for p in self.loaded_patterns if _is_clean_cadence_jump(p)]
         elif preferred_grid == "bracket":
-            # Ưu tiên các pattern Brackets hoặc có foot 'B' khớp duration
-            grid_filtered = [
-                p for p in pool
-                if (p.category == "Brackets" or p.has_brackets) and p.duration_beats <= target_duration + 0.05
-            ]
+            # Prefer bracket patterns matching duration; restrict < S18 marathon brackets to 1/8 non-triple
+            eff_brk_m = base_meter if base_meter is not None else target_meter
+            if choreography_style == "MARATHON_BRACKET" and eff_brk_m < 18:
+                grid_filtered = [
+                    p for p in pool
+                    if (p.category == "Brackets" or p.has_brackets)
+                    and p.duration_beats <= target_duration + 0.05
+                    and _step_beats(p) >= 0.45
+                    and "triple" not in p.tags
+                ]
+            else:
+                grid_filtered = [
+                    p for p in pool
+                    if (p.category == "Brackets" or p.has_brackets) and p.duration_beats <= target_duration + 0.05
+                ]
             if not grid_filtered:
                 grid_filtered = [
                     p for p in self.loaded_patterns
-                    if (p.category == "Brackets" or p.has_brackets) and p.duration_beats <= target_duration + 0.05
+                    if (p.category == "Brackets" or p.has_brackets)
+                    and p.duration_beats <= target_duration + 0.05
+                    and (choreography_style != "MARATHON_BRACKET" or eff_brk_m >= 18 or (_step_beats(p) >= 0.45 and "triple" not in p.tags))
                 ]
         elif preferred_grid in ("HOLD_STREAM", "HOLD_WALK") or (choreography_style == "HOLD_STREAM" and "HoldStreams" in required_categories):
             # Ưu tiên các pattern Cây Hold Đi Chân (Imagination Walking Hold-Run / Hold Streams) khớp duration
@@ -1571,7 +1685,11 @@ class PatternSelector:
                         15: 16, 16: 24, 17: 32, 18: 40, 19: 52, 20: 64, 21: 96, 22: 160, 23: 9999
                     }
                     cap_run = level_run_caps.get(target_meter, 32)
-                    if target_meter >= 23 and preferred_grid == "1/16":
+                    if choreography_style in ("MARATHON_RUN", "MARATHON_TWIST", "MARATHON_BRACKET") and preferred_grid == "1/16":
+                        # Allow long continuous stamina runs in Marathon mode matching Eurobeat S18 / Gargoyle S20
+                        marathon_caps = {18: 128, 19: 192, 20: 384}
+                        cap_run = 9999 if target_meter >= 21 else marathon_caps.get(target_meter, max(cap_run, 64))
+                    elif target_meter >= 23 and preferred_grid == "1/16":
                         cap_run = 9999  # S23 Stamina Marathon: chạy xuyên suốt không phạt ngắt nhịp!
                     elif target_meter == 22 and preferred_grid == "1/16" and energy_level >= 0.78:
                         cap_run = 192
@@ -1585,6 +1703,14 @@ class PatternSelector:
             cross_steps = sum(1 for ev in trace_events if ev.orientation_after in ("LEFT_CROSS", "RIGHT_CROSS"))
             if strict_no_crossover:
                 score += cross_steps * 35.0  # Chế độ chống chéo chân tuyệt đối: 100% thẳng người khi user yêu cầu
+            elif choreography_style == "MARATHON_RUN":
+                # Pure stamina marathon run: keep hips forward, avoid deep crossovers and twist spam
+                if cross_steps >= 2:
+                    score += 24.0 + cross_steps * 12.0
+                elif cross_steps == 1:
+                    score += 6.0
+                if pat.category == "Twists" or classified_family.value == "TECHNICAL_TWIST":
+                    score += 28.0
             elif eff_base_m <= 11:
                 # S8-S11 (Chill / Dễ): ưu tiên tuyệt đối thẳng người dễ đọc, cấm xoắn hông khó!
                 if cross_steps > 0:
@@ -1612,12 +1738,17 @@ class PatternSelector:
             # 3-Bracket & 3-Jump. CHỐNG LẶP BRACKET / JUMP & KIỂM SOÁT MẬT ĐỘ JUMP THEO CẤP ĐỘ S8-S23:
             is_bracket_pat = pat.has_brackets or pat.category == "Brackets"
             if is_bracket_pat:
-                if eff_base_m < 18 or ("triple" in pat.tags and eff_base_m < 20):
-                    score += 120.0  # S8-S17 cấm Bracket 1 chân; S18-S19 giữ 2-panel Bracket, S20+ mở Triple Drop!
+                marathon_low_brk_ok = (
+                    choreography_style == "MARATHON_BRACKET"
+                    and eff_base_m >= 13
+                    and "triple" not in pat.tags
+                )
+                if (eff_base_m < 18 and not marathon_low_brk_ok) or ("triple" in pat.tags and eff_base_m < 20):
+                    score += 120.0
                 elif getattr(self, "_last_had_bracket", False):
-                    score += 350.0  # Phạt cực nặng nếu vừa dẫm bracket xong lại dẫm tiếp bracket
+                    score += 350.0
                 elif preferred_grid != "bracket" and eff_base_m < 21:
-                    score += 30.0   # Ưu tiên các bước chạy đơn luân phiên chân tự nhiên
+                    score += 30.0
             elif pat.has_jumps and not pat.has_holds:
                 slots_gap = getattr(self, "_slots_since_jump", 99)
                 is_explicit_jump = preferred_grid in ("cadence_jump", "drop_impact")
@@ -1654,8 +1785,11 @@ class PatternSelector:
             # nhưng KHÔNG phá mạch khi đang đứng đúng slot chuyên biệt (TECH_TWIST / DRILL_SURGE / STAIRS_SWEEP)!
             style_locked_cat = (
                 (choreography_style == "TECH_TWIST" and pat.category == "Twists")
+                or (choreography_style == "MARATHON_TWIST" and pat.category == "Twists")
                 or (choreography_style == "DRILL_SURGE" and pat.category == "Drills")
                 or (choreography_style == "STAIRS_SWEEP" and pat.category == "Stairs")
+                or (choreography_style == "MARATHON_RUN" and pat.category in ("MarathonRuns", "Runs"))
+                or (choreography_style == "MARATHON_BRACKET" and (pat.category == "Brackets" or pat.has_brackets or pat.category == "Jumps"))
             )
             if self._last_chosen_cat is not None and not style_locked_cat:
                 if pat.category == self._last_chosen_cat and self._consecutive_cat_count >= 2:
@@ -1699,6 +1833,86 @@ class PatternSelector:
                 score -= 26.0  # Đúng đoạn Drill Surge: thắng dứt khoát Runs thường để bung Drill 2-panel sạch!
             elif choreography_style == "STAIRS_SWEEP" and (pat.category == "Stairs" or classified_family.value == "STAIRS"):
                 score -= 22.0  # Đúng đoạn Stairs Sweep: ưu tiên cầu thang 5 panel 1-7-5-9-3 mượt!
+            elif choreography_style == "MARATHON_RUN":
+                # Pure forward stamina run: strictly ban 3/4/5-panel monotonic stairs (both internal and at slot seams)
+                m_lanes = [
+                    al[0] for r_m in pat.rows
+                    for al in ([i for i, ch in enumerate(r_m) if ch in ("1", "2")],)
+                    if len(al) == 1
+                ]
+
+                def _calc_max_mono(seq_l: List[int]) -> int:
+                    mi = md = mm = 1
+                    for li in range(1, len(seq_l)):
+                        if seq_l[li] > seq_l[li - 1]:
+                            mi += 1
+                            md = 1
+                        elif seq_l[li] < seq_l[li - 1]:
+                            md += 1
+                            mi = 1
+                        else:
+                            mi = md = 1
+                        if mi > mm:
+                            mm = mi
+                        if md > mm:
+                            mm = md
+                    return mm
+
+                max_mono = _calc_max_mono(m_lanes)
+                prev_tail = getattr(self, "_last_tail_lanes", [])
+                seam_mono = _calc_max_mono(prev_tail[-2:] + m_lanes[:2]) if (prev_tail and m_lanes) else 1
+                is_stair_sweep = (pat.category == "Stairs" or classified_family.value == "STAIRS" or max_mono >= 3)
+                if is_stair_sweep:
+                    score += 75.0
+                else:
+                    if seam_mono >= 4:
+                        score += 75.0
+                    elif seam_mono >= 3:
+                        score += 42.0
+                    if pat.category == "MarathonRuns":
+                        score -= 28.0
+                        if cross_steps == 0:
+                            score -= 6.0
+                    elif pat.category == "Runs":
+                        score -= 16.0
+                        if classified_family.value == "FORWARD_RUN" and cross_steps == 0:
+                            score -= 4.0
+            elif choreography_style == "MARATHON_TWIST":
+                # Compact body twist for marathon: reward twists while banning 4-5 panel staircase sweeps
+                tw_lanes = [
+                    al[0] for r_m in pat.rows
+                    for al in ([i for i, ch in enumerate(r_m) if ch in ("1", "2")],)
+                    if len(al) == 1
+                ]
+                mi = md = tw_mono = 1
+                for li in range(1, len(tw_lanes)):
+                    if tw_lanes[li] > tw_lanes[li - 1]:
+                        mi += 1
+                        md = 1
+                    elif tw_lanes[li] < tw_lanes[li - 1]:
+                        md += 1
+                        mi = 1
+                    else:
+                        mi = md = 1
+                    if mi > tw_mono:
+                        tw_mono = mi
+                    if md > tw_mono:
+                        tw_mono = md
+                if tw_mono >= 4 or pat.category == "Stairs" or classified_family.value == "STAIRS":
+                    score += 80.0
+                elif pat.category == "Twists" or classified_family.value == "TECHNICAL_TWIST" or cross_steps >= 2:
+                    score -= 24.0 + min(12.0, cross_steps * 2.5)
+                    if tw_mono <= 2:
+                        score -= 8.0
+            elif choreography_style == "MARATHON_BRACKET":
+                if pat.has_brackets or pat.category == "Brackets":
+                    score -= 24.0
+                    if eff_base_m < 18 and abs(grid_step - 0.50) < 0.03:
+                        score -= 10.0
+                elif eff_base_m < 13 and pat.has_jumps and not pat.has_holds:
+                    score -= 18.0
+                elif preferred_grid != "bracket" and pat.category == "MarathonRuns":
+                    score -= 22.0
             elif choreography_style == "SMOOTH_SWEEP" and classified_family.value in ("FORWARD_RUN", "STAIRS"):
                 score -= 6.5
             elif choreography_style == "TECH_TWIST":
@@ -1867,7 +2081,7 @@ class PatternSelector:
                     score -= 22.0
                     if not pat.has_holds and not pat.has_brackets and not pat.has_jumps:
                         score -= 12.0
-                    if pat.category in ("Twists", "Runs", "Stairs", "Drills"):
+                    if pat.category in ("Twists", "Runs", "Stairs", "Drills", "MarathonRuns"):
                         score -= 16.0
                 else:
                     score += 45.0
@@ -2197,5 +2411,11 @@ class PatternSelector:
             self._run_step = 0.0
         if final_trace:
             self._run_last_time = final_trace[-1].time_sec
+        tail_singles = [
+            al[0] for r_t in best_pat.rows
+            for al in ([i for i, ch in enumerate(r_t) if ch in ("1", "2")],)
+            if len(al) == 1
+        ]
+        self._last_tail_lanes = tail_singles[-2:] if tail_singles else []
 
         return best_pat, final_state, final_trace

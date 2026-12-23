@@ -615,11 +615,10 @@ class PumpChartGenGUI:
             pass
 
     def _on_beat_sync_changed(self, event=None) -> None:
-        """Ô tích Marathon chỉ mở khi chọn Andamiro Pattern (và Single); chuyển về DDC sẽ tự tắt và vô hiệu hóa."""
+        """Enable Marathon checkbox in Pump-Single mode for both DDC Neural Beat-Sync and Andamiro Pattern."""
         try:
-            is_andamiro = (self.cmb_beat_sync.current() == 1)
             is_single = (self.cmb_mode.current() == 0)
-            if is_andamiro and is_single:
+            if is_single:
                 self.cb_marathon.configure(state="normal")
             else:
                 self.chk_marathon.set(False)
@@ -948,7 +947,7 @@ class PumpChartGenGUI:
             skill_focus=skill_focus_val,
             detect_multi_bpm=self.chk_multi_bpm.get(),
             enable_speed_shift=self.chk_speed_shift.get(),
-            andamiro_marathon=(beat_sync_mode == "ANDAMIRO" and chart_mode == "single" and self.chk_marathon.get()),
+            andamiro_marathon=(chart_mode == "single" and self.chk_marathon.get()),
             audio_listen_mode=audio_listen_mode,
         )
 
@@ -1466,6 +1465,7 @@ class PumpChartGenGUI:
             current_foot_state.reset_initial(timing_map.beat_to_time(0.0))
 
             event_map: Dict[float, str] = {}
+            existing_beat_keys: set = set()
             all_trace_events: List[FootTraceEvent] = []
             pattern_usage: Dict[str, int] = {}
 
@@ -1624,13 +1624,18 @@ class PumpChartGenGUI:
                         max_16th_run_cap = min(max_16th_run_cap, int(float(p90_v)))
                 except Exception:
                     pass
-            elif selected_meter >= 21:
+            elif selected_meter >= 18:
                 avg_bpm_cap = float(final_bpm) if (final_bpm and final_bpm > 0) else 160.0
-                andamiro_mar_cfg = (not want_ddc) and (chart_mode == "single") and bool(getattr(config, "andamiro_marathon", False))
-                if andamiro_mar_cfg:
-                    max_16th_run_cap = 9999 if avg_bpm_cap < 190.0 else 128
-                else:
-                    # Trần stream 1/16 mượt theo tốc độ BPM thật (mặc định KHÔNG ép Marathon!)
+                marathon_any_cfg = (chart_mode == "single") and bool(getattr(config, "andamiro_marathon", False))
+                if marathon_any_cfg:
+                    if selected_meter >= 21:
+                        max_16th_run_cap = 9999 if avg_bpm_cap < 190.0 else 128
+                    else:
+                        # Extended stamina stream caps for Marathon S18-S20 (Eurobeat S18 / Gargoyle S20 flow)
+                        mar_s18_20 = {18: 128, 19: 192, 20: 384} if avg_bpm_cap < 190.0 else {18: 64, 19: 96, 20: 128}
+                        max_16th_run_cap = mar_s18_20.get(selected_meter, 128)
+                elif selected_meter >= 21:
+                    # Smooth 1/16 stream cap by real BPM for non-marathon boss charts
                     if avg_bpm_cap >= 185.0:
                         boss_cap_map = {21: 48, 22: 64, 23: 96}
                     elif avg_bpm_cap >= 165.0:
@@ -1696,6 +1701,13 @@ class PumpChartGenGUI:
             ddc_used = False
             ddc_stats: Dict[str, Any] = {}
             ddc_musical_signals: Dict[str, Any] = {}
+            eff_listen_mode = str(getattr(config, "audio_listen_mode", "FAST") or "FAST").upper().strip()
+            if eff_listen_mode == "DEEP_STEM" and float(features.duration) > 600.0:
+                eff_listen_mode = "FAST"
+                self.msg_queue.put((
+                    "log",
+                    f"[LONG TRACK] Audio is {features.duration/60.0:.1f} min (>10 min) -> automatically using Fast HPSS mode for speed and low memory."
+                ))
             if want_ddc:
                 ddc_gen = DDCBeatSyncGenerator()
                 if ddc_gen.is_ready:
@@ -1720,7 +1732,8 @@ class PumpChartGenGUI:
                         repeat_pair_measures=repeat_pair_measures,
                         measure_musical_ctx=measure_musical_ctx,
                         brain_grid_probs=ml_grid_probs,
-                        audio_listen_mode=getattr(config, "audio_listen_mode", "FAST"),
+                        audio_listen_mode=eff_listen_mode,
+                        marathon_mode=(chart_mode == "single" and bool(getattr(config, "andamiro_marathon", False))),
                         log_fn=lambda s: self.msg_queue.put(("log", s)),
                         progress_cb=lambda p: self.msg_queue.put(("progress", p)),
                     )
@@ -1818,6 +1831,50 @@ class PumpChartGenGUI:
                 if measure_roles[m_d] in ("CLIMAX", "PRE_DROP")
             })
             andamiro_drop_ord = {p_d: i_d for i_d, p_d in enumerate(andamiro_drop_phrases)}
+            def _close_any_open_holds(at_beat: float) -> None:
+                nonlocal current_foot_state, global_cursor
+                if not current_foot_state.active_holds:
+                    return
+                cb = round(max(float(at_beat), float(global_cursor)), 4)
+                arr_cl = ["0", "0", "0", "0", "0"]
+                for ln_cl in list(current_foot_state.active_holds.keys()):
+                    arr_cl[ln_cl] = "3"
+                r_cl = "".join(arr_cl)
+                ok_cl, nst_cl, c_cl, rsn_cl, l_cl, r_cl_a = FootSolver.solve_row_assignment(
+                    current_foot_state, r_cl, cb, timing_map, selected_meter, False
+                )
+                if not ok_cl or nst_cl is None:
+                    return
+                cb_key = int(round(cb * 10000.0))
+                if cb_key in existing_beat_keys:
+                    ex_b = next((eb for eb in event_map if abs(eb - cb) < 1e-4), None)
+                    if ex_b is not None:
+                        ex_r = list(event_map[ex_b])
+                        for ln_cl in list(current_foot_state.active_holds.keys()):
+                            if ex_r[ln_cl] == "0":
+                                ex_r[ln_cl] = "3"
+                        event_map[ex_b] = "".join(ex_r)
+                else:
+                    event_map[cb] = r_cl
+                    existing_beat_keys.add(cb_key)
+                all_trace_events.append(FootTraceEvent(
+                    beat=cb,
+                    time_sec=timing_map.beat_to_time(cb),
+                    row=r_cl,
+                    left_assigned=l_cl,
+                    right_assigned=r_cl_a,
+                    active_holds=dict(nst_cl.active_holds),
+                    orientation_before=current_foot_state.body_facing.value,
+                    orientation_after=nst_cl.body_facing.value,
+                    transition_cost=c_cl,
+                    accumulated_load_after=nst_cl.load_tracker.accumulated_load,
+                    movement_family="RECOVERY_STEP",
+                    pattern_name="HoldSafeClose",
+                    notes_or_reasons=rsn_cl,
+                ))
+                current_foot_state = nst_cl
+                global_cursor = max(global_cursor, cb + 0.25)
+
             for p_start in ([] if ddc_used else range(0, total_measures, 4)):
                 p_idx_cur = p_start // 4
                 p_end = min(p_start + 4, total_measures)
@@ -1840,25 +1897,34 @@ class PumpChartGenGUI:
                     cur_motif_fps = None
                 local_crits = _phrase_critiques(p_start, p_end)
 
-                snap_state = current_foot_state.clone()
-                snap_cursor = global_cursor
-                snap_event_map = dict(event_map)
-                snap_trace_len = len(all_trace_events)
-                snap_usage = dict(pattern_usage)
-                snap_consec_16th = consec_16th_notes
-                snap_used_hold_stream = used_hold_stream_once
+                if local_crits:
+                    snap_state = current_foot_state.clone()
+                    snap_cursor = global_cursor
+                    snap_event_map = dict(event_map)
+                    snap_beat_keys = set(existing_beat_keys)
+                    snap_trace_len = len(all_trace_events)
+                    snap_usage = dict(pattern_usage)
+                    snap_consec_16th = consec_16th_notes
+                    snap_used_hold_stream = used_hold_stream_once
+                else:
+                    snap_state = None
 
                 phrase_applied: List[str] = []
-                for attempt in (0, 1):
-                    current_foot_state = snap_state.clone()
-                    global_cursor = snap_cursor
-                    event_map = dict(snap_event_map)
-                    del all_trace_events[snap_trace_len:]
-                    pattern_usage = dict(snap_usage)
-                    consec_16th_notes = snap_consec_16th
-                    used_hold_stream_once = snap_used_hold_stream
+                phrase_notes = 0
+                attempts_seq = (0, 1) if local_crits else (0,)
+                for attempt in attempts_seq:
+                    if local_crits and attempt > 0 and snap_state is not None:
+                        current_foot_state = snap_state.clone()
+                        global_cursor = snap_cursor
+                        event_map = dict(snap_event_map)
+                        existing_beat_keys = set(snap_beat_keys)
+                        del all_trace_events[snap_trace_len:]
+                        pattern_usage = dict(snap_usage)
+                        consec_16th_notes = snap_consec_16th
+                        used_hold_stream_once = snap_used_hold_stream
                     phrase_plans: Dict[int, Any] = {}
                     cur_phrase_fps: set = set()
+                    phrase_notes = 0
 
                     for m in range(p_start, p_end):
                         m_start_beat = m * 4.0
@@ -1916,9 +1982,11 @@ class PumpChartGenGUI:
                             consec_16th_notes = 0
                             continue
                         if m > last_active_measure or not plan.slots:
+                            _close_any_open_holds(m_start_beat)
                             consec_16th_notes = 0
                             continue
                         if plan.role == "REST" and m >= max(0, total_measures - 8):
+                            _close_any_open_holds(m_start_beat)
                             consec_16th_notes = 0
                             continue
 
@@ -1969,7 +2037,8 @@ class PumpChartGenGUI:
                             ]
                             hyb_tag = "Hybrid_MarathonHoldWalk" if andamiro_marathon_on else "Hybrid_DDC_Calm"
                             for bh, rh in m_rows_hyb:
-                                if any(abs(ex_b - bh) < 1e-4 for ex_b in event_map):
+                                bh_key = int(round(bh * 10000.0))
+                                if bh_key in existing_beat_keys or (bh_key - 1) in existing_beat_keys or (bh_key + 1) in existing_beat_keys:
                                     continue
                                 # Bảo vệ tuyệt đối không sinh Orphan Hold Tail nếu có bất kỳ hàng nào trước đó bị bỏ qua
                                 rh_arr = list(rh)
@@ -2031,6 +2100,8 @@ class PumpChartGenGUI:
 
                                 if ok_h and nst_h is not None:
                                     event_map[bh] = rh_clean
+                                    existing_beat_keys.add(int(round(bh * 10000.0)))
+                                    phrase_notes += rh_clean.count("1") + rh_clean.count("2")
                                     all_trace_events.append(FootTraceEvent(
                                         beat=bh,
                                         time_sec=timing_map.beat_to_time(bh),
@@ -2049,74 +2120,128 @@ class PumpChartGenGUI:
                                     current_foot_state = nst_h
                                     pattern_usage[hyb_tag] = pattern_usage.get(hyb_tag, 0) + 1
                                     global_cursor = max(global_cursor, bh + 0.25)
-                            # Nếu là khuôn cuối của đoạn nghỉ mà vẫn còn Hold đang mở -> đóng sạch trước khi sang khuôn Andamiro!
+                            # Always close open holds at the last measure of a calm span or before any non-calm measure
                             span_end_m_hyb = hybrid_spans[s_m_hyb][0]
-                            if m == span_end_m_hyb and current_foot_state.active_holds:
-                                close_b = max(global_cursor, m_end_beat - 0.5)
-                                close_b = min(close_b, m_end_beat - 0.25)
-                                arr_cl = ["0", "0", "0", "0", "0"]
-                                for ln_cl in list(current_foot_state.active_holds.keys()):
-                                    arr_cl[ln_cl] = "3"
-                                r_cl = "".join(arr_cl)
-                                ok_cl, nst_cl, _, _, l_cl, r_cl_a = FootSolver.solve_row_assignment(
-                                    current_foot_state, r_cl, close_b, timing_map, selected_meter, False
-                                )
-                                if ok_cl and nst_cl is not None:
-                                    event_map[close_b] = r_cl
-                                    current_foot_state = nst_cl
-                                    global_cursor = max(global_cursor, close_b + 0.25)
+                            next_is_calm = ((m + 1) in calm_owner) and ((m + 1) <= last_active_measure)
+                            if (m == span_end_m_hyb or not next_is_calm) and current_foot_state.active_holds:
+                                close_b = min(max(global_cursor, m_end_beat - 0.5), m_end_beat - 0.25)
+                                _close_any_open_holds(close_b)
                             consec_16th_notes = 0
                             continue
 
-                        # --- NHÁNH B (ANDAMIRO MARATHON KHI NGƯỜI DÙNG CHỦ ĐỘNG TÍCH Ô MARATHON) ---
+                        # Ensure no dangling hold leaks from a skipped measure into Andamiro pattern chaining
+                        if current_foot_state.active_holds:
+                            _close_any_open_holds(m_start_beat)
+
+                        # --- BRANCH B (ANDAMIRO MARATHON WHEN USER CHECKS MARATHON) ---
                         if andamiro_marathon_on and m not in ai_measure_directives:
                             local_m_bpm = float(timing_map.get_bpm_at_beat(m_start_beat))
                             plan.role = "CLIMAX"
                             plan.effective_meter = selected_meter
                             plan.energy_level = 0.90
-                            if selected_meter < 15:
-                                plan.slots = [("1/8", 2.0), ("1/8", 2.0)]
-                                plan.categories = ["Stairs", "Runs", "Twists"]
-                                plan.choreography_style = "STAIRS_SWEEP"
-                            elif local_m_bpm >= 190.0 and (m % 8 == 7):
-                                # Ở BPM >= 190: sau 7 khuôn 1/16 chèn 1 khuôn Hold đi chân chéo / 1/8 ngắn để chân người chơi nổi!
+
+                            # Scale marathon grid density smoothly to the selected level (S8-S23)
+                            if selected_meter <= 8:
+                                m_base_slots = [("1/4", 4.0)]
+                                m_tail_slot = ("1/4", 2.0)
+                            elif selected_meter == 9:
+                                m_base_slots = [("1/4", 2.0), ("1/8", 2.0)] if (m % 4 == 3) else [("1/4", 4.0)]
+                                m_tail_slot = ("1/4", 2.0)
+                            elif selected_meter == 10:
+                                m_base_slots = [("1/4", 2.0), ("1/8", 2.0)]
+                                m_tail_slot = ("1/8", 2.0)
+                            elif selected_meter == 11:
+                                m_base_slots = [("1/8", 2.0), ("1/8", 2.0)] if (m % 2 == 1) else [("1/4", 2.0), ("1/8", 2.0)]
+                                m_tail_slot = ("1/8", 2.0)
+                            elif selected_meter <= 13:
+                                m_base_slots = [("1/8", 2.0), ("1/8", 2.0)]
+                                m_tail_slot = ("1/8", 2.0)
+                            elif selected_meter == 14:
+                                m_base_slots = [("1/8", 2.0), ("1/16", 2.0)] if (m % 4 == 3 and local_m_bpm < 170.0) else [("1/8", 2.0), ("1/8", 2.0)]
+                                m_tail_slot = ("1/8", 2.0)
+                            elif selected_meter == 15:
+                                if m % 4 == 0:
+                                    m_base_slots = [("1/8", 2.0), ("1/8", 2.0)]
+                                elif m % 4 == 2:
+                                    m_base_slots = [("1/16", 2.0), ("1/16", 2.0)]
+                                else:
+                                    m_base_slots = [("1/8", 2.0), ("1/16", 2.0)]
+                                m_tail_slot = ("1/8", 2.0)
+                            elif selected_meter == 16:
+                                m_base_slots = [("1/16", 2.0), ("1/16", 2.0)] if (m % 4 in (1, 3)) else [("1/8", 2.0), ("1/16", 2.0)]
+                                m_tail_slot = ("1/16", 2.0)
+                            elif selected_meter == 17:
+                                m_base_slots = [("1/8", 2.0), ("1/16", 2.0)] if (m % 4 == 0) else [("1/16", 2.0), ("1/16", 2.0)]
+                                m_tail_slot = ("1/16", 2.0)
+                            else:
+                                m_base_slots = [("1/16", 2.0), ("1/16", 2.0)]
+                                m_tail_slot = ("1/16", 2.0)
+
+                            def _set_marathon_bracket_plan() -> None:
+                                if selected_meter >= 18:
+                                    plan.slots = [("bracket", 2.0), ("1/16", 2.0)]
+                                    plan.categories = ["Brackets", "MarathonRuns", "Runs"]
+                                    plan.choreography_style = "MARATHON_BRACKET"
+                                elif selected_meter >= 13:
+                                    plan.slots = [("bracket", 2.0), m_tail_slot]
+                                    plan.categories = ["Brackets", "MarathonRuns", "Runs"]
+                                    plan.choreography_style = "MARATHON_BRACKET"
+                                else:
+                                    plan.slots = [("cadence_jump", 2.0), m_tail_slot]
+                                    plan.categories = ["Jumps", "MarathonRuns", "Runs"]
+                                    plan.choreography_style = "MARATHON_BRACKET"
+
+                            # High-BPM safety breather every 8 bars on S16+ so 190+ BPM marathons stay playable
+                            if selected_meter >= 16 and local_m_bpm >= 190.0 and (m % 8 == 7):
                                 plan.slots = [("HOLD_WALK", 2.0), ("1/8", 2.0)]
-                                plan.categories = ["HoldStreams", "Runs", "Twists"]
+                                plan.categories = ["HoldStreams", "MarathonRuns", "Runs"]
                                 plan.choreography_style = "HOLD_STREAM"
                             else:
-                                plan.slots = [("1/16", 2.0), ("1/16", 2.0)]
-                                has_brk_m = SkillFocus.BRACKET_JUMP in active_drop_skills
-                                has_drill_m = SkillFocus.DRILL_JACK in active_drop_skills
-                                has_ln_m = SkillFocus.LONGNOTE in active_drop_skills
-                                has_twist_m = SkillFocus.TWIST in active_drop_skills
-                                is_mix_m = (len(active_drop_skills) == 0)
-                                rot_m = (m // 4) % 4
-                                if has_ln_m and (m % 4 == 3):
-                                    plan.slots = [("HOLD_WALK", 2.0), ("1/16", 2.0)]
-                                    plan.categories = ["HoldStreams", "Runs", "Twists"]
-                                    plan.choreography_style = "HOLD_STREAM"
-                                elif has_brk_m and (m % 4 == 0) and selected_meter >= 16:
-                                    plan.slots = [("bracket", 2.0), ("1/16", 2.0)]
-                                    plan.categories = ["Brackets", "Stairs", "Runs", "Twists"]
-                                    plan.choreography_style = "CRUX_PEAK"
-                                elif has_twist_m and (not has_drill_m or (m // 4) % 2 == 1):
-                                    plan.categories = ["Twists", "Runs", "Stairs"]
-                                    plan.choreography_style = "TECH_TWIST"
-                                elif has_drill_m or (is_mix_m and rot_m == 3 and m % 2 == 1):
-                                    plan.categories = ["Drills", "Stairs", "Runs", "Twists"]
-                                    plan.choreography_style = "DRILL_SURGE"
-                                elif rot_m == 0:
+                                # 10-block marathon ratio (2 bars/block):
+                                # 60% Pure Forward Run (no stairs) + 10% Stair + 10% Drill + 10% Bracket
+                                # + 10% extra Drop Skills blend (or +10% Pure Run -> 70% if none checked)
+                                extra_drop_m: List[str] = []
+                                if SkillFocus.TWIST in active_drop_skills:
+                                    extra_drop_m.append("TWIST")
+                                if SkillFocus.LONGNOTE in active_drop_skills:
+                                    extra_drop_m.append("LONGNOTE")
+                                if SkillFocus.DRILL_JACK in active_drop_skills:
+                                    extra_drop_m.append("DRILL")
+                                if SkillFocus.BRACKET_JUMP in active_drop_skills:
+                                    extra_drop_m.append("BRACKET")
+
+                                block_idx_m = m // 2
+                                slot10_m = block_idx_m % 10
+                                if slot10_m == 2:
+                                    plan.slots = list(m_base_slots)
                                     plan.categories = ["Stairs", "Runs"]
                                     plan.choreography_style = "STAIRS_SWEEP"
-                                elif rot_m == 1:
-                                    plan.categories = ["Twists", "Runs", "Stairs"]
-                                    plan.choreography_style = "TECH_TWIST"
-                                elif rot_m == 2:
-                                    plan.categories = ["Runs", "Stairs", "Twists"]
-                                    plan.choreography_style = "SMOOTH_SWEEP"
+                                elif slot10_m == 4:
+                                    plan.slots = list(m_base_slots)
+                                    plan.categories = ["Drills", "MarathonRuns", "Runs"]
+                                    plan.choreography_style = "DRILL_SURGE"
+                                elif slot10_m == 7:
+                                    _set_marathon_bracket_plan()
+                                elif slot10_m == 9 and extra_drop_m:
+                                    pick_drop_m = extra_drop_m[(block_idx_m // 10) % len(extra_drop_m)]
+                                    if pick_drop_m == "TWIST":
+                                        plan.slots = list(m_base_slots)
+                                        plan.categories = ["Twists", "MarathonRuns", "Runs"]
+                                        plan.choreography_style = "MARATHON_TWIST"
+                                    elif pick_drop_m == "LONGNOTE":
+                                        plan.slots = [("HOLD_WALK", 2.0), m_tail_slot]
+                                        plan.categories = ["HoldStreams", "MarathonRuns", "Runs"]
+                                        plan.choreography_style = "HOLD_STREAM"
+                                    elif pick_drop_m == "DRILL":
+                                        plan.slots = list(m_base_slots)
+                                        plan.categories = ["Drills", "MarathonRuns", "Runs"]
+                                        plan.choreography_style = "DRILL_SURGE"
+                                    else:
+                                        _set_marathon_bracket_plan()
                                 else:
-                                    plan.categories = ["Stairs", "Twists", "Runs"]
-                                    plan.choreography_style = "CALL_AND_RESPONSE_MIRROR"
+                                    plan.slots = list(m_base_slots)
+                                    plan.categories = ["MarathonRuns", "Runs"]
+                                    plan.choreography_style = "MARATHON_RUN"
 
                         # KỸ THUẬT DROP BUILDUP (1/8 -> 1/16) & HOLD NGHỈ ĐỘT PHÁ + CHOREOGRAPHY DROP LIÊN HOÀN CHUẨN ANDAMIRO:
                         elif m + 1 < total_measures and plan.slots and plan.role not in ("REST", "BREAKDOWN"):
@@ -2419,8 +2544,19 @@ class PumpChartGenGUI:
                                 step_len = best_pat.duration_beats / len(best_pat.rows)
                                 for idx, r in enumerate(best_pat.rows):
                                     target_beat = cursor + idx * step_len
-                                    if not any(abs(existing_b - target_beat) < 1e-4 for existing_b in event_map):
+                                    tb_key = int(round(target_beat * 10000.0))
+                                    if tb_key not in existing_beat_keys and (tb_key - 1) not in existing_beat_keys and (tb_key + 1) not in existing_beat_keys:
                                         event_map[target_beat] = r
+                                        existing_beat_keys.add(tb_key)
+                                        phrase_notes += r.count("1") + r.count("2")
+                                    elif "3" in r:
+                                        ex_b = next((eb for eb in event_map if abs(eb - target_beat) < 1e-4), None)
+                                        if ex_b is not None:
+                                            ex_arr = list(event_map[ex_b])
+                                            for ln_m, ch_m in enumerate(r):
+                                                if ch_m == "3" and ex_arr[ln_m] == "0":
+                                                    ex_arr[ln_m] = "3"
+                                            event_map[ex_b] = "".join(ex_arr)
                                     is_st = (r.count("1") + r.count("2") == 1 and "3" not in r)
                                     if is_st and abs(step_len - 0.25) <= 0.02:
                                         consec_16th_notes += 1
@@ -2434,14 +2570,16 @@ class PumpChartGenGUI:
 
                         global_cursor = max(global_cursor, cursor)
 
-                    repaired_map, applied, regen_set = AIChartJudge.apply_critique_to_event_map(
-                        event_map, local_crits, timing_map, total_measures,
-                        measure_roles=measure_roles,
-                        log_fn=lambda s: self.msg_queue.put(("log", s))
-                    )
+                    if local_crits:
+                        repaired_map, applied, regen_set = AIChartJudge.apply_critique_to_event_map(
+                            event_map, local_crits, timing_map, total_measures,
+                            measure_roles=measure_roles,
+                            log_fn=lambda s: self.msg_queue.put(("log", s))
+                        )
+                    else:
+                        repaired_map, applied, regen_set = event_map, [], set()
 
                     if attempt == 0 and local_crits and any(mm in regen_set for mm in range(p_start, p_end)):
-                        # Rollback ve snapshot, tinh chinh plan theo critique roi sinh lai 1 lan.
                         for c in local_crits:
                             for mm in range(max(p_start, c.start_measure), min(p_end - 1, c.end_measure) + 1):
                                 plan = phrase_plans.get(mm)
@@ -2456,27 +2594,26 @@ class PumpChartGenGUI:
                                 plan.categories = new_cats
                         self.msg_queue.put((
                             "log",
-                            f"[PHRASE] M{p_start}-M{p_end - 1} critique yêu cầu regen -> rollback & retry 1 lần."
+                            f"[PHRASE] M{p_start}-M{p_end - 1} critique requested regen -> rollback & retry once."
                         ))
                         continue
 
-                    event_map = repaired_map
+                    if local_crits:
+                        event_map = repaired_map
+                        existing_beat_keys = {int(round(b * 10000.0)) for b in event_map}
                     phrase_applied = list(applied)
                     all_measure_plans.update(phrase_plans)
                     if cur_phrase_fps:
                         phrase_motifs[p_idx_cur] = cur_phrase_fps
                     break
 
-                phrase_notes = sum(
-                    str(row).count("1") + str(row).count("2")
-                    for b, row in event_map.items() if p_start * 4.0 <= b < p_end * 4.0
-                )
                 critique_applied.extend(phrase_applied)
-                self.msg_queue.put((
-                    "log",
-                    f"[PHRASE] M{p_start}-M{p_end - 1} role={phrase_role} notes={phrase_notes} "
-                    f"critique={len(phrase_applied)}"
-                ))
+                if total_measures <= 240 or (p_idx_cur % 16 == 0) or p_end >= total_measures:
+                    self.msg_queue.put((
+                        "log",
+                        f"[PHRASE] M{p_start}-M{p_end - 1} role={phrase_role} notes={phrase_notes} "
+                        f"critique={len(phrase_applied)}"
+                    ))
 
             # ─── POST-GENERATION JUDGE: chỉ audit/báo cáo, KHÔNG sửa chart đã validate ───
             judge_generated_audit = {}
@@ -2543,14 +2680,16 @@ class PumpChartGenGUI:
             self.msg_queue.put(("log", "[4/5] Running ChartValidator (15 rules)..."))
             self.msg_queue.put(("progress", 86))
 
+            marathon_any_on = (chart_mode == "single") and bool(getattr(config, "andamiro_marathon", False))
             is_valid, validation_errors, chart_stats = ChartValidator.validate_full_chart(
                 event_map, timing_map=timing_map, target_meter=selected_meter,
-                strict_smoothness=True, foot_trace=all_trace_events
+                strict_smoothness=True, foot_trace=all_trace_events,
+                max_run_16_override=(float(max_16th_run_cap) if marathon_any_on else None)
             )
 
             if not is_valid:
                 err_text = "\n".join(validation_errors[:5])
-                raise ChartValidationError(f"Chart không vượt qua kiểm định:\n{err_text}")
+                raise ChartValidationError(f"Chart failed validation:\n{err_text}")
 
             self.msg_queue.put(("log", f"[STATS] Playable Notes: {chart_stats['playable_notes']} | Max Load: {chart_stats['max_accumulated_load']}"))
 
@@ -2769,23 +2908,29 @@ class PumpChartGenGUI:
             self.msg_queue.put(("progress", 100))
             self.msg_queue.put(("log", f"[COMPLETE] Exported chart (.ssc + audio) to: {out_dir}"))
 
-            # Tạo file Timeline Preview trực quan (phong cách PIUCenter) lưu riêng trong output/preview
+            # Skip heavy HTML timeline preview on very long nonstop tracks (>15 min) so Step 5/5 finishes instantly
             preview_dir = os.path.abspath(os.path.join(out_dir, "..", "preview"))
             preview_path = os.path.join(preview_dir, preview_filename)
-            try:
-                from src.timeline_viewer import TimelineViewer
-                TimelineViewer.generate_html(
-                    metadata=meta,
-                    event_map=event_map,
-                    timing_map=timing_map,
-                    foot_traces=all_trace_events,
-                    output_html_path=preview_path,
-                    section_plans=[all_measure_plans.get(i) for i in range(total_measures)]
-                )
-                self.msg_queue.put(("preview_ready", preview_path))
-                self.msg_queue.put(("log", f"[PREVIEW] Generated Timeline Preview at: {preview_path}"))
-            except Exception as prev_err:
-                self.msg_queue.put(("log", f"[PREVIEW] Could not generate preview: {prev_err}"))
+            if float(features.duration) > 900.0:
+                self.msg_queue.put((
+                    "log",
+                    f"[PREVIEW] Skipped HTML Timeline Preview for long nonstop track ({features.duration/60.0:.1f} min > 15 min) — .ssc + audio ready!"
+                ))
+            else:
+                try:
+                    from src.timeline_viewer import TimelineViewer
+                    TimelineViewer.generate_html(
+                        metadata=meta,
+                        event_map=event_map,
+                        timing_map=timing_map,
+                        foot_traces=all_trace_events,
+                        output_html_path=preview_path,
+                        section_plans=[all_measure_plans.get(i) for i in range(total_measures)]
+                    )
+                    self.msg_queue.put(("preview_ready", preview_path))
+                    self.msg_queue.put(("log", f"[PREVIEW] Generated Timeline Preview at: {preview_path}"))
+                except Exception as prev_err:
+                    self.msg_queue.put(("log", f"[PREVIEW] Could not generate preview: {prev_err}"))
 
             self.msg_queue.put(("finished", None))
 

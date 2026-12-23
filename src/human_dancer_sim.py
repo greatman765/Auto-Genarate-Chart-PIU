@@ -560,7 +560,8 @@ class HumanDancerSimulator:
 
         if initial_crit == 0:
             final_rep, final_tr = cls.simulate_single(
-                working_map, timing_map, target_meter=target_meter, foot_trace=foot_trace, collect_frames=True
+                working_map, timing_map, target_meter=target_meter, foot_trace=foot_trace,
+                collect_frames=(len(working_map) <= 5000),
             )
             if log_fn:
                 log_fn(
@@ -596,13 +597,17 @@ class HumanDancerSimulator:
                 win_lo = max(0, idx - 6)
                 win_hi = min(len(sorted_beats), idx + 5)
                 base_win = {sorted_beats[k]: working_map[sorted_beats[k]] for k in range(win_lo, win_hi)}
-                # Không cắt ngang hold mở ở biên cửa sổ: mở rộng win_lo/win_hi cho khép kín Hold trong cửa sổ test
-                while win_lo > 0 and not HoldValidator.validate_event_map_holds(base_win)[0]:
+                # Bound hold-closure expansion to +/-24 events so long charts never degrade to O(N^2)
+                max_exp_lo = max(0, win_lo - 24)
+                max_exp_hi = min(len(sorted_beats), win_hi + 24)
+                while win_lo > max_exp_lo and not HoldValidator.validate_event_map_holds(base_win)[0]:
                     win_lo -= 1
                     base_win[sorted_beats[win_lo]] = working_map[sorted_beats[win_lo]]
-                while win_hi < len(sorted_beats) and not HoldValidator.validate_event_map_holds(base_win)[0]:
+                while win_hi < max_exp_hi and not HoldValidator.validate_event_map_holds(base_win)[0]:
                     base_win[sorted_beats[win_hi]] = working_map[sorted_beats[win_hi]]
                     win_hi += 1
+                if not HoldValidator.validate_event_map_holds(base_win)[0]:
+                    continue
 
                 base_rep, _ = cls.simulate_single(base_win, timing_map, target_meter=target_meter, collect_frames=False)
                 best_candidate = None  # (crit, warn, stress, lane_dist, t_beat, cand_row)
@@ -672,7 +677,7 @@ class HumanDancerSimulator:
         final_report, final_traces = cls.simulate_single(
             working_map, timing_map, target_meter=target_meter,
             foot_trace=merged_hint_trace,
-            collect_frames=True,
+            collect_frames=(len(working_map) <= 5000),
         )
         out_traces = final_traces if (total_fixes > 0 or not foot_trace) else foot_trace
 

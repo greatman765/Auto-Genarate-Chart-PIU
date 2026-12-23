@@ -86,7 +86,8 @@ class ChartValidator:
         target_meter: int,
         warps: Optional[List[Tuple[float, float]]] = None,
         strict_smoothness: bool = False,
-        foot_trace: Optional[List[FootTraceEvent]] = None
+        foot_trace: Optional[List[FootTraceEvent]] = None,
+        max_run_16_override: Optional[float] = None
     ) -> Tuple[bool, List[str], Dict[str, float]]:
         errors = []
         warps = warps or []
@@ -199,6 +200,8 @@ class ChartValidator:
                     limit = max_limit
             else:
                 limit = max_limit
+            if max_run_16_override is not None:
+                limit = max(limit, float(max_run_16_override))
 
             if length > limit:
                 errors.append(

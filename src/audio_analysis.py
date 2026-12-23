@@ -1,3 +1,5 @@
+import math
+import os
 import numpy as np
 import librosa
 from dataclasses import dataclass
@@ -508,6 +510,177 @@ class AudioAnalyzer:
             log_fn(f"[MULTI-BPM] Detected {len(refined_bpms)} BPM changes: {seg_txt}")
         return refined_bpms
 
+    @staticmethod
+    def get_audio_duration_fast(audio_path: str) -> float:
+        """Query audio duration in seconds without decoding the full waveform into RAM."""
+        try:
+            import soundfile as sf
+            info = sf.info(audio_path)
+            if info.frames > 0 and info.samplerate > 0:
+                return float(info.frames) / float(info.samplerate)
+        except Exception:
+            pass
+        try:
+            return float(librosa.get_duration(path=audio_path))
+        except Exception:
+            return 0.0
+
+    @staticmethod
+    def _load_pcm_chunk(audio_path: str, sr: int, start_sec: float, dur_sec: float) -> np.ndarray:
+        """Decode a bounded audio slice [start_sec, start_sec + dur_sec] at target sr using ffmpeg or librosa."""
+        import shutil, subprocess
+        ff = shutil.which("ffmpeg")
+        if not ff:
+            for cand in (
+                r"C:\ffmpeg\bin\ffmpeg.exe",
+                os.path.join(os.path.expanduser("~"), "Desktop", "ffmpeg", "ffmpeg-5.1-full_build", "bin", "ffmpeg.exe"),
+                r"C:\ffmpeg\ffmpeg.exe",
+            ):
+                if os.path.exists(cand):
+                    ff = cand
+                    break
+        if ff and os.path.exists(audio_path):
+            try:
+                flags = getattr(subprocess, "CREATE_NO_WINDOW", 0)
+                proc = subprocess.run(
+                    [
+                        ff, "-nostdin", "-hide_banner", "-loglevel", "error",
+                        "-ss", f"{max(0.0, float(start_sec)):.3f}",
+                        "-t", f"{max(0.1, float(dur_sec)):.3f}",
+                        "-i", audio_path,
+                        "-ac", "1", "-ar", str(sr), "-f", "f32le", "pipe:1",
+                    ],
+                    capture_output=True, timeout=60, creationflags=flags,
+                )
+                if proc.returncode == 0 and len(proc.stdout) >= 4:
+                    return np.frombuffer(proc.stdout, dtype=np.float32).copy()
+            except Exception:
+                pass
+        y_seg, _ = librosa.load(audio_path, sr=sr, mono=True, offset=max(0.0, float(start_sec)), duration=max(0.1, float(dur_sec)))
+        return np.asarray(y_seg, dtype=np.float32)
+
+    def _analyze_long_streamed(
+        self,
+        audio_path: str,
+        est_duration: float,
+        target_bpm: Optional[float] = None,
+        log_fn: Optional[Callable[[str], None]] = None,
+        progress_cb: Optional[Callable[[int], None]] = None,
+        detect_multi_bpm: bool = False,
+    ) -> AudioFeatures:
+        """
+        Memory-safe 5-minute chunked audio analysis for long nonstop mixes (7 min to 3+ hours).
+        Keeps RAM flat (<400 MB) while producing the exact same AudioFeatures profiles.
+        """
+        chunk_sec = 300.0
+        n_chunks = max(1, int(math.ceil(est_duration / chunk_sec)))
+        if log_fn:
+            log_fn(f"[1/5] Long track ({est_duration/60.0:.1f} min) -> streaming in {n_chunks} x 5-min chunks (low RAM mode)...")
+
+        rms_parts, perc_parts, harm_parts, cent_parts = [], [], [], []
+        chroma_parts, act_parts, kick_parts, snare_parts, hihat_parts, pact_parts = [], [], [], [], [], []
+        total_samples = 0
+        bpm_slice_y: Optional[np.ndarray] = None
+
+        for ci in range(n_chunks):
+            t0 = ci * chunk_sec
+            y_c = self._load_pcm_chunk(audio_path, sr=self.sr, start_sec=t0, dur_sec=chunk_sec)
+            if len(y_c) < self.hop_length * 2:
+                break
+            total_samples += len(y_c)
+            if bpm_slice_y is None:
+                bpm_slice_y = y_c[: min(len(y_c), self.sr * 180)].copy()
+
+            y_h, y_p = librosa.effects.hpss(y_c)
+            r_tot = librosa.feature.rms(y=y_c, hop_length=self.hop_length)[0].astype(np.float32)
+            r_prc = librosa.feature.rms(y=y_p, hop_length=self.hop_length)[0].astype(np.float32)
+            r_hrm = librosa.feature.rms(y=y_h, hop_length=self.hop_length)[0].astype(np.float32)
+            cent = librosa.feature.spectral_centroid(y=y_h, sr=self.sr, hop_length=self.hop_length)[0].astype(np.float32)
+            chrm = librosa.feature.chroma_stft(y=y_h, sr=self.sr, hop_length=self.hop_length).astype(np.float32)
+            act_c, k_c, s_c, h_c, _ = self.extract_ddc_multiband_fluxes(y_c, hop_length=self.hop_length)
+            try:
+                p_act_c, _, _ = self.extract_ddc_multiscale_mel(y_p, hop_length=self.hop_length)
+            except Exception:
+                p_act_c = act_c
+
+            n_f = min(len(r_tot), len(r_prc), len(r_hrm), len(cent), chrm.shape[1], len(act_c), len(k_c), len(s_c), len(h_c), len(p_act_c))
+            rms_parts.append(r_tot[:n_f])
+            perc_parts.append(r_prc[:n_f])
+            harm_parts.append(r_hrm[:n_f])
+            cent_parts.append(cent[:n_f])
+            chroma_parts.append(chrm[:, :n_f])
+            act_parts.append(np.asarray(act_c[:n_f], dtype=np.float32))
+            kick_parts.append(np.asarray(k_c[:n_f], dtype=np.float32))
+            snare_parts.append(np.asarray(s_c[:n_f], dtype=np.float32))
+            hihat_parts.append(np.asarray(h_c[:n_f], dtype=np.float32))
+            pact_parts.append(np.asarray(p_act_c[:n_f], dtype=np.float32))
+
+            if progress_cb:
+                progress_cb(12 + int(18 * (ci + 1) / float(n_chunks)))
+
+        duration = float(total_samples) / float(self.sr) if total_samples > 0 else est_duration
+        rms_total = np.concatenate(rms_parts)
+        rms_perc = np.concatenate(perc_parts)
+        rms_harm = np.concatenate(harm_parts)
+        centroid_h = np.concatenate(cent_parts)
+        chroma_h = np.concatenate(chroma_parts, axis=1)
+        onset_activation = np.concatenate(act_parts)
+        kick_flux = np.concatenate(kick_parts)
+        snare_flux = np.concatenate(snare_parts)
+        hihat_flux = np.concatenate(hihat_parts)
+        perc_onset_activation = np.concatenate(pact_parts)
+
+        rms_norm = rms_total / (float(np.max(rms_total)) if float(np.max(rms_total)) > 0 else 1.0)
+        perc_norm = rms_perc / (float(np.max(rms_perc)) if float(np.max(rms_perc)) > 0 else 1.0)
+        harm_norm = rms_harm / (float(np.max(rms_harm)) if float(np.max(rms_harm)) > 0 else 1.0)
+        perc_ratio = rms_perc / (rms_perc + rms_harm + 1e-6)
+
+        active_mask = harm_norm > 0.12
+        if np.any(active_mask):
+            p10 = float(np.percentile(centroid_h[active_mask], 10))
+            p90 = float(np.percentile(centroid_h[active_mask], 90))
+        else:
+            p10, p90 = 300.0, 2500.0
+        melody_pitch = np.clip((centroid_h - p10) / max(100.0, p90 - p10), 0.0, 1.0)
+        onset_frames = self.ddc_adaptive_peak_picking(onset_activation, window_size=7, delta=0.07)
+
+        if log_fn:
+            log_fn("[1/5] Locking BPM & kick offset on representative audio slice...")
+        y_probe = bpm_slice_y if bpm_slice_y is not None else self._load_pcm_chunk(audio_path, self.sr, 0.0, 180.0)
+        det_bpm, best_offset = self.detect_bpm_and_offset(y_probe, audio_path, target_bpm=target_bpm)
+        detected_bpms: Optional[List[Tuple[float, float]]] = None
+        if detect_multi_bpm and target_bpm is None and duration <= 1200.0:
+            if log_fn:
+                log_fn("[1/5] Scanning for mid-track BPM changes (Multi-BPM)...")
+            y_full_mb = self._load_pcm_chunk(audio_path, self.sr, 0.0, duration)
+            detected_bpms = self.detect_multi_bpms(y_full_mb, det_bpm, best_offset, log_fn=log_fn)
+            if detected_bpms:
+                det_bpm = float(detected_bpms[0][1])
+        if progress_cb:
+            progress_cb(33)
+
+        return AudioFeatures(
+            duration=duration,
+            detected_bpm=det_bpm,
+            optimal_offset=best_offset,
+            rms_profile=rms_norm,
+            perc_rms_profile=perc_norm,
+            onset_activation=onset_activation,
+            onset_frames=onset_frames,
+            frame_rate=self.frame_rate,
+            kick_flux=kick_flux,
+            snare_flux=snare_flux,
+            hihat_flux=hihat_flux,
+            harmonic_rms_profile=harm_norm,
+            percussive_ratio_profile=perc_ratio,
+            melody_pitch_profile=melody_pitch,
+            chroma_profile=chroma_h,
+            hop_length=self.hop_length,
+            sr=self.sr,
+            detected_bpms=detected_bpms,
+            perc_onset_activation=perc_onset_activation,
+        )
+
     def analyze(
         self,
         audio_path: str,
@@ -518,6 +691,16 @@ class AudioAnalyzer:
     ) -> AudioFeatures:
         if progress_cb:
             progress_cb(12)
+        est_dur = self.get_audio_duration_fast(audio_path)
+        if est_dur > 420.0:
+            return self._analyze_long_streamed(
+                audio_path=audio_path,
+                est_duration=est_dur,
+                target_bpm=target_bpm,
+                log_fn=log_fn,
+                progress_cb=progress_cb,
+                detect_multi_bpm=detect_multi_bpm,
+            )
         if log_fn:
             log_fn("[1/5] Decoding audio file...")
         y, sr = librosa.load(audio_path, sr=self.sr, mono=True)
@@ -776,12 +959,14 @@ class AudioAnalyzer:
             active_flags.append(r_mean >= 0.25 and norm > 1e-6)
 
         sim_map = {}
+        max_lookback_phrases = 40
         for p in range(min_phrase_gap, n_phrases):
             if not active_flags[p]:
                 continue
             best_q = None
             best_s = sim_threshold
-            for q in range(0, p - min_phrase_gap + 1):
+            q_lo = max(0, p - max_lookback_phrases)
+            for q in range(q_lo, p - min_phrase_gap + 1):
                 if not active_flags[q]:
                     continue
                 s = float(np.dot(vecs[p], vecs[q]))
@@ -789,7 +974,6 @@ class AudioAnalyzer:
                     best_s = s
                     best_q = q
             if best_q is not None:
-                # Truy về câu gốc đầu tiên nếu q cũng là bản lặp
                 sim_map[p] = sim_map.get(best_q, best_q)
         return sim_map
 

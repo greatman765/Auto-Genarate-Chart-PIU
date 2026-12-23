@@ -152,22 +152,23 @@ def _build_chroma_filterbank(sr: int = 22050, nfft: int = 1024) -> np.ndarray:
     return fb
 
 
-def _decode_audio_pcm(audio_path: str, sr: int = 22050, mono: bool = True, max_sec: float = 360.0) -> np.ndarray:
+def _decode_audio_pcm(audio_path: str, sr: int = 22050, mono: bool = True, max_sec: float = 10800.0, start_sec: float = 0.0) -> np.ndarray:
     ap = os.path.abspath(audio_path)
     ac = 1 if mono else 2
     ff = _find_ffmpeg()
     if ff and os.path.exists(ap):
         try:
             flags = getattr(subprocess, "CREATE_NO_WINDOW", 0)
-            proc = subprocess.run(
-                [
-                    ff, "-nostdin", "-hide_banner", "-loglevel", "error",
-                    "-i", ap, "-t", str(max_sec),
-                    "-ac", str(ac), "-ar", str(sr), "-f", "f32le", "pipe:1",
-                ],
-                capture_output=True, timeout=25, creationflags=flags,
-            )
-            if proc.returncode == 0 and len(proc.stdout) >= sr * 4 * ac:
+            cmd = [ff, "-nostdin", "-hide_banner", "-loglevel", "error"]
+            if start_sec > 0.0:
+                cmd += ["-ss", f"{float(start_sec):.3f}"]
+            cmd += [
+                "-t", str(max_sec),
+                "-i", ap,
+                "-ac", str(ac), "-ar", str(sr), "-f", "f32le", "pipe:1",
+            ]
+            proc = subprocess.run(cmd, capture_output=True, timeout=60, creationflags=flags)
+            if proc.returncode == 0 and len(proc.stdout) >= 4 * ac:
                 raw = np.frombuffer(proc.stdout, dtype=np.float32).copy()
                 if mono:
                     return raw
@@ -176,7 +177,7 @@ def _decode_audio_pcm(audio_path: str, sr: int = 22050, mono: bool = True, max_s
         except Exception:
             pass
     import librosa
-    y, _ = librosa.load(ap, sr=sr, mono=mono, duration=max_sec)
+    y, _ = librosa.load(ap, sr=sr, mono=mono, offset=max(0.0, float(start_sec)), duration=max_sec)
     y = np.asarray(y, dtype=np.float32)
     if not mono and y.ndim == 1:
         y = np.stack([y, y], axis=0)
@@ -678,9 +679,29 @@ def _load_endgame_frames_cached(
             dur_sec = float(len(y)) / float(sr)
             ff_mat, sim_u, fr = compute_endgame_audio_frames_from_pcm(y, sr=sr, hop=hop, nfft=1024)
     else:
-        y = _decode_audio_pcm(ap, sr=sr, mono=True, max_sec=360.0)
-        dur_sec = float(len(y)) / float(sr)
-        ff_mat, sim_u, fr = compute_endgame_audio_frames_from_pcm(y, sr=sr, hop=hop, nfft=1024)
+        from src.audio_analysis import AudioAnalyzer
+        est_dur = AudioAnalyzer.get_audio_duration_fast(ap)
+        if est_dur > 420.0:
+            chunk_sec = 300.0
+            n_chunks = max(1, int(math.ceil(est_dur / chunk_sec)))
+            ff_parts, sim_parts = [], []
+            tot_samp = 0
+            fr = float(sr) / float(hop)
+            for ci in range(n_chunks):
+                y_c = _decode_audio_pcm(ap, sr=sr, mono=True, start_sec=ci * chunk_sec, max_sec=chunk_sec)
+                if len(y_c) < 1024:
+                    break
+                tot_samp += len(y_c)
+                ff_c, sim_c, fr = compute_endgame_audio_frames_from_pcm(y_c, sr=sr, hop=hop, nfft=1024)
+                ff_parts.append(ff_c)
+                sim_parts.append(sim_c)
+            dur_sec = float(tot_samp) / float(sr) if tot_samp > 0 else est_dur
+            ff_mat = np.concatenate(ff_parts, axis=0) if ff_parts else np.zeros((0, 100), dtype=np.float32)
+            sim_u = np.concatenate(sim_parts, axis=0) if sim_parts else np.zeros((0, 28), dtype=np.float32)
+        else:
+            y = _decode_audio_pcm(ap, sr=sr, mono=True, max_sec=10800.0)
+            dur_sec = float(len(y)) / float(sr)
+            ff_mat, sim_u, fr = compute_endgame_audio_frames_from_pcm(y, sr=sr, hop=hop, nfft=1024)
 
     if len(_ENDGAME_FRAME_CACHE) >= 4:
         _ENDGAME_FRAME_CACHE.clear()
@@ -1015,15 +1036,57 @@ class MusicalBrainV3Advisor:
             return None
 
         with torch.no_grad():
-            xt = torch.from_numpy(grid).unsqueeze(0)
-            ev_logits, on_logits, br_logits, imp_logits = self.model(xt)
-            ev_probs = F.softmax(ev_logits[0], dim=-1).numpy().astype(np.float32)
-            on_probs = torch.sigmoid(on_logits[0]).numpy().astype(np.float32)
-            br_probs = F.softmax(br_logits[0], dim=-1).numpy().astype(np.float32)
-            imp_probs = (
-                torch.sigmoid(imp_logits[0]).numpy().astype(np.float32)
-                if imp_logits is not None else None
-            )
+            n_t = len(grid)
+            # Chunk long nonstop mixes (>256 bars = 4096 ticks) so Transformer attention stays O(N) & low RAM
+            if n_t <= 4096:
+                xt = torch.from_numpy(grid).unsqueeze(0)
+                ev_logits, on_logits, br_logits, imp_logits = self.model(xt)
+                ev_probs = F.softmax(ev_logits[0], dim=-1).numpy().astype(np.float32)
+                on_probs = torch.sigmoid(on_logits[0]).numpy().astype(np.float32)
+                br_probs = F.softmax(br_logits[0], dim=-1).numpy().astype(np.float32)
+                imp_probs = (
+                    torch.sigmoid(imp_logits[0]).numpy().astype(np.float32)
+                    if imp_logits is not None else None
+                )
+            else:
+                win_bars = 256
+                stride_bars = 224
+                pad_bars = (win_bars - stride_bars) // 2  # 16 bars edge margin
+                win_t = win_bars * 16
+                stride_t = stride_bars * 16
+                pad_t = pad_bars * 16
+                n_bars_tot = n_t // 16
+
+                ev_probs = np.zeros((n_t, V3_EVENT_CLASSES), dtype=np.float32)
+                on_probs = np.zeros(n_t, dtype=np.float32)
+                br_probs = np.zeros((n_bars_tot, V3_BAR_ROLES), dtype=np.float32)
+                imp_probs = np.zeros(n_t, dtype=np.float32) if self.model.has_impact_head else None
+
+                for st_t in range(0, n_t, stride_t):
+                    ed_t = min(n_t, st_t + win_t)
+                    if ed_t - st_t < 16:
+                        break
+                    xt = torch.from_numpy(grid[st_t:ed_t]).unsqueeze(0)
+                    ev_l, on_l, br_l, imp_l = self.model(xt)
+                    ev_c = F.softmax(ev_l[0], dim=-1).numpy().astype(np.float32)
+                    on_c = torch.sigmoid(on_l[0]).numpy().astype(np.float32)
+                    br_c = F.softmax(br_l[0], dim=-1).numpy().astype(np.float32)
+                    imp_c = torch.sigmoid(imp_l[0]).numpy().astype(np.float32) if imp_l is not None else None
+
+                    keep_l = 0 if st_t == 0 else pad_t
+                    keep_r = (ed_t - st_t) if ed_t >= n_t else max(keep_l, (ed_t - st_t) - pad_t)
+                    ev_probs[st_t + keep_l:st_t + keep_r] = ev_c[keep_l:keep_r]
+                    on_probs[st_t + keep_l:st_t + keep_r] = on_c[keep_l:keep_r]
+                    if imp_probs is not None and imp_c is not None:
+                        imp_probs[st_t + keep_l:st_t + keep_r] = imp_c[keep_l:keep_r]
+
+                    st_b = st_t // 16
+                    kb_l = keep_l // 16
+                    kb_r = min(len(br_c), keep_r // 16)
+                    if st_b + kb_r <= n_bars_tot and kb_r > kb_l:
+                        br_probs[st_b + kb_l:st_b + kb_r] = br_c[kb_l:kb_r]
+                    if ed_t >= n_t:
+                        break
 
         return {
             "event_probs": ev_probs,
