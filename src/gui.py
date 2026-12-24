@@ -131,7 +131,7 @@ class PumpChartGenGUI:
             "chk_marathon": "Marathon",
             "lbl_beat_sync": "Beat Sync:",
             "beat_sync_values": [
-                "DDC Neural Beat-Sync (Default)",
+                "Rhythm Beat (Default)",
                 "Andamiro Pattern",
             ],
             "lbl_listen_mode": "Audio Listen:",
@@ -204,7 +204,7 @@ class PumpChartGenGUI:
             "chk_marathon": "Marathon",
             "lbl_beat_sync": "Bắt Beat:",
             "beat_sync_values": [
-                "Bắt Beat DDC (Mặc định)",
+                "Rhythm Beat (Mặc định)",
                 "Mẫu Andamiro",
             ],
             "lbl_listen_mode": "Nghe Nhạc:",
@@ -1750,7 +1750,7 @@ class PumpChartGenGUI:
                 else:
                     self.msg_queue.put((
                         "log",
-                        "[DDC NEURAL] Missing assets/models/ddc_onset_net.pt -> falling back to Andamiro Pattern mode."
+                        "[RHYTHM BEAT] Missing assets/models/ddc_onset_net.pt -> falling back to Andamiro Pattern mode."
                     ))
 
             # Chế độ lai cho Andamiro Pattern:
@@ -2945,7 +2945,7 @@ class PumpChartGenGUI:
             ddc_info_str = ""
             if ddc_used and ddc_stats:
                 ddc_info_str = (
-                    f"\n- DDC Neural Beat-Sync: {ddc_stats.get('raw_peak_alignment_pct', 0.0):.1f}% peak alignment "
+                    f"\n- Rhythm Beat: {ddc_stats.get('raw_peak_alignment_pct', 0.0):.1f}% peak alignment "
                     f"({ddc_stats.get('selected_ticks', 0)} beat ticks)."
                 )
 

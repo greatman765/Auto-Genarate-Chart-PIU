@@ -2798,7 +2798,7 @@ class DDCBeatSyncGenerator:
         has_ln = SkillFocus.LONGNOTE in active_skills
         has_twist = SkillFocus.TWIST in active_skills
         if log_fn:
-            log_fn(f"[DDC NEURAL] Running Dance Dance Convolution (Drop Skill Focus: {sf_prof['badge']})...")
+            log_fn(f"[RHYTHM BEAT] Running musical onset analysis (Drop Skill Focus: {sf_prof['badge']})...")
         if progress_cb:
             progress_cb(42)
 
@@ -2840,7 +2840,7 @@ class DDCBeatSyncGenerator:
                     s_st = None
             if s_st is not None:
                 slow_spans.append(f"M{s_st:02d}-M{total_measures-1:02d}")
-            log_fn(f"[DDC SLOW-REST] Detected {slow_cnt} slow/rest measures (Long Hold + Tap-Hold): {', '.join(slow_spans)}")
+            log_fn(f"[RHYTHM BEAT REST] Detected {slow_cnt} slow/rest measures (Long Hold + Tap-Hold): {', '.join(slow_spans)}")
         if progress_cb:
             progress_cb(56)
 
@@ -2870,10 +2870,9 @@ class DDCBeatSyncGenerator:
                     v3_bar_role_probs = v3_out.get("bar_role_probs")
                     stem_grid = v3_out.get("stem_grid")
                     if log_fn:
-                        ver_tag = f"Endgame {v3_adv.feat_dim}D" if v3_adv.is_endgame else f"V3 {v3_adv.feat_dim}D"
-                        mode_tag = "Deep Stem AI" if (listen_key == "DEEP_STEM" and stem_grid is not None) else "Fast HPSS"
+                        mode_tag = "Deep" if (listen_key == "DEEP_STEM" and stem_grid is not None) else "Fast"
                         log_fn(
-                            f"[MUSICAL BRAIN V3] Active: {ver_tag} ({mode_tag}, d={v3_adv.meta.get('d_model', '?')}, {len(v3_event_probs)} ticks)."
+                            f"[AUDIO BRAIN] Active ({mode_tag}, {len(v3_event_probs)} ticks)."
                         )
         except Exception:
             pass
@@ -2943,7 +2942,7 @@ class DDCBeatSyncGenerator:
 
                 if log_fn and (promoted_bd or promoted_rmp):
                     log_fn(
-                        f"[ENDGAME ROLE SYNC] Promoted {len(promoted_bd)} false-breakdown + "
+                        f"[ROLE SYNC] Promoted {len(promoted_bd)} false-breakdown + "
                         f"{len(promoted_rmp)} peak-RMS bars to CLIMAX (sudden drops: "
                         f"{', '.join(f'M{x:02d}' for x in sorted(sudden_drop_bars)) or 'none'})."
                     )
@@ -2984,9 +2983,9 @@ class DDCBeatSyncGenerator:
 
         if log_fn:
             log_fn(
-                f"[DDC NEURAL] Detected {pick_stats['total_ddc_raw_peaks']} raw beat peaks -> "
+                f"[RHYTHM BEAT] Detected {pick_stats['total_ddc_raw_peaks']} raw beat peaks -> "
                 f"selected {pick_stats['selected_ticks']} ticks for S{selected_meter} "
-                f"({pick_stats['raw_peak_alignment_pct']:.1f}% aligned with DDC neural peaks, active={pick_stats['active_sec']}s)."
+                f"({pick_stats['raw_peak_alignment_pct']:.1f}% aligned with audio beat peaks, active={pick_stats['active_sec']}s)."
             )
         if progress_cb:
             progress_cb(62)
@@ -3093,7 +3092,7 @@ class DDCBeatSyncGenerator:
                 n_b = sum(1 for v in marathon_bar_skill.values() if v == "BRACKET")
                 n_x = sum(1 for v in marathon_bar_skill.values() if v in ("TWIST", "LONGNOTE"))
                 log_fn(
-                    f"[DDC MARATHON] Active: {n_r} Run + {n_s} Stair + {n_d} Drill + {n_b} Bracket"
+                    f"[RHYTHM BEAT MARATHON] Active: {n_r} Run + {n_s} Stair + {n_d} Drill + {n_b} Bracket"
                     + (f" + {n_x} Extra-Drop" if n_x else "")
                     + f" bars | {calm_bar_cnt_m} musical rest/breakdown bars preserved."
                 )
@@ -4609,7 +4608,7 @@ class DDCBeatSyncGenerator:
             bs_txt = f" | BrkStream={ddc_stats['bracket_stream_steps']}" if ddc_stats["bracket_stream_steps"] else ""
             ts_txt = f" | Triple3={ddc_stats['triple_drop_slams']}" if ddc_stats["triple_drop_slams"] else ""
             log_fn(
-                f"[DDC NEURAL | {sf_prof['badge']}] Completed 5-panel choreography: {len(event_map)} event rows | "
+                f"[RHYTHM BEAT | {sf_prof['badge']}] Completed 5-panel choreography: {len(event_map)} event rows | "
                 f"Jump/Bracket={ddc_stats['jumps_and_brackets']}{ts_txt}{bd_txt}{bs_txt} | Hold={ddc_stats['holds']}."
             )
         if progress_cb:
