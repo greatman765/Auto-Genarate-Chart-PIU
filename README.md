@@ -1,6 +1,6 @@
 # Auto Generate Chart PIU
 
-A simple offline tool that turns your MP3, OGG, or WAV files into playable Pump It Up `.ssc` charts. It supports Single (S8–S23), Co-op x2 (10-panel, 2 players, 5 tiers), and long nonstop Marathon mixes (30 mins to 2+ hours). Just drop in a song, generate the chart, paste it into your game folder, and play.
+A simple offline tool that turns your MP3 files into playable Pump It Up `.ssc` charts. It supports Single (S8–S23), Co-op x2, and long nonstop Marathon mixes (30 mins to 2+ hours). Just drop in a song, generate the chart, paste it into your game folder, and play.
 
 Dev: GreatMan
 
@@ -19,7 +19,7 @@ You only need internet to install the packages (or once if you try **Deep** mode
 
 ## How to use
 1. Run `CHAY_APP.bat` (or `AutoGenerateChartPIU.exe`). It opens in English by default, and you can switch to Vietnamese at the top right.
-2. Click **Browse** to pick your audio file (`MP3`, `OGG`, or `WAV`), pick a level (`S8–S23`), or switch Mode to `Co-op x2`. The defaults already work pretty well for most songs, so you don't really need to mess with them.
+2. Click **Browse** to pick your audio file Mp3, pick a level (`S8–S23`), or switch Mode to `Co-op x2`. The defaults already work pretty well for most songs, so you don't really need to mess with them.
 3. Hit **GENERATE CHART** and wait a few seconds. When it's done, click **TIMELINE PREVIEW** to check it in your browser (tracks over 15 minutes skip preview automatically so they export faster).
 4. Go to the `output` folder, copy the generated song folder, and paste it inside a pack folder in your game (e.g. `PumpSanity\Songs\CustomPack\SongName`). Don't paste it directly into the root `Songs` folder or the game won't detect it.
    - If you're on PumpSanity with FastLoad on, click **Reload Songs** in Options (or delete `Cache\index.cache`).
