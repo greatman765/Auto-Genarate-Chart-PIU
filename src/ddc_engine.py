@@ -45,6 +45,11 @@ from src.genre_manager import (
     get_rise_drill_pair_bonus,
 )
 from src.section_planner import MeasurePacingPlan
+from src.native_musicality import (
+    NativeAudioListener,
+    SingleBeamPhrasePlanner,
+    ThematicPhraseEvolution,
+)
 from src.step_transformer import (
     DOUBLE_HOLD_ID_TO_ROW as _AI_DHOLD_ID_TO_ROW,
     DOUBLE_HOLD_TO_ID as _AI_DHOLD_TO_ID,
@@ -241,6 +246,39 @@ def _make_phoenix_boss_templates() -> Dict[str, Tuple[List[Tuple[int, str, int]]
     templates["TRIPLE_SLAM_DIAG_3"] = (
         [(0, "01101", 0), (4, "10110", 0), (8, "01101", 0)],
         [(0, "10110", 0), (4, "01101", 0), (8, "10110", 0)],
+    )
+
+    # 7. Boss Anchor-Hold Fast Jack (S21-S23): 1 foot anchors a brief 1-1.5s hold while the opposite foot fires
+    #    a crisp rapid 1/16 boss jack burst on a single panel, then switches sides cleanly (0% double-step).
+    templates["ANCHOR_HOLD_JACK_16"] = (
+        [
+            (0, "20000", 6), (1, "00001", 0), (2, "00001", 0), (3, "00001", 0), (4, "00001", 0), (5, "00001", 0),
+            (8, "00002", 6), (9, "10000", 0), (10, "10000", 0), (11, "10000", 0), (12, "10000", 0), (13, "10000", 0),
+        ],
+        [
+            (0, "00002", 6), (1, "10000", 0), (2, "10000", 0), (3, "10000", 0), (4, "10000", 0), (5, "10000", 0),
+            (8, "20000", 6), (9, "00001", 0), (10, "00001", 0), (11, "00001", 0), (12, "00001", 0), (13, "00001", 0),
+        ],
+    )
+    templates["ANCHOR_HOLD_JACK_UPPER_16"] = (
+        [
+            (0, "02000", 6), (1, "00010", 0), (2, "00010", 0), (3, "00010", 0), (4, "00010", 0), (5, "00010", 0),
+            (8, "00020", 6), (9, "01000", 0), (10, "01000", 0), (11, "01000", 0), (12, "01000", 0), (13, "01000", 0),
+        ],
+        [
+            (0, "00020", 6), (1, "01000", 0), (2, "01000", 0), (3, "01000", 0), (4, "01000", 0), (5, "01000", 0),
+            (8, "02000", 6), (9, "00010", 0), (10, "00010", 0), (11, "00010", 0), (12, "00010", 0), (13, "00010", 0),
+        ],
+    )
+    templates["ANCHOR_HOLD_JACK_8"] = (
+        [
+            (0, "20000", 7), (1, "00001", 0), (3, "00001", 0), (5, "00001", 0),
+            (8, "00002", 7), (9, "10000", 0), (11, "10000", 0), (13, "10000", 0),
+        ],
+        [
+            (0, "00002", 7), (1, "10000", 0), (3, "10000", 0), (5, "10000", 0),
+            (8, "20000", 7), (9, "00001", 0), (11, "00001", 0), (13, "00001", 0),
+        ],
     )
     return templates
 
@@ -723,6 +761,7 @@ class DDCBeatSyncGenerator:
         v3_event_probs: Optional[np.ndarray] = None,
         v3_bar_role_probs: Optional[np.ndarray] = None,
         stem_grid: Optional[np.ndarray] = None,
+        phrase_focus_map: Optional[Dict[int, str]] = None,
     ) -> Tuple[List[int], Dict[int, float], Dict[int, float], Dict[str, Any]]:
         """
         Ánh xạ các đỉnh DDC 100 Hz lên lưới 1/16 của bài hát và chọn tập tick đặt nốt
@@ -973,7 +1012,11 @@ class DDCBeatSyncGenerator:
 
             # Điểm cục bộ trong khuôn (dùng để luôn bắt đúng nhịp thật ở các đoạn nhạc êm/vocal, không bị đoạn Drop to át mất!)
             local_grid_bonus = 0.07 if is_quarter else (0.03 if is_eighth else 0.0)
-            local_score = (0.65 * p_ddc + 0.30 * aud_energy + (0.09 if is_peak else 0.0) + local_grid_bonus) * vocal_grid_mult
+            p_focus_tk = phrase_focus_map.get(m // 4, "FULL_DROP") if phrase_focus_map else "FULL_DROP"
+            inst_bias_tk = NativeAudioListener.compute_instrument_tick_bias(
+                p_focus_tk, tk, ddc_tick_grid, stem_grid
+            )
+            local_score = (0.65 * p_ddc + 0.30 * aud_energy + (0.09 if is_peak else 0.0) + local_grid_bonus + inst_bias_tk) * vocal_grid_mult
             bar_local_cands.setdefault(m, []).append((float(local_score), tk, is_peak))
 
             # Bỏ qua ô hoàn toàn không có tín hiệu DDC lẫn onset cho bảng toàn cục (nhưng vẫn giữ trong bar_local_cands)
@@ -1722,11 +1765,12 @@ class DDCBeatSyncGenerator:
         #      - Khoảng cách == 1 tick (1/16): giữ nguyên làm SPAM 1/16 cực cháy xen giữa các cây Hold dài!
         #   3) Kiểu 3 cây Hold chồng (OVERLAP_HW) chỉ điểm xuyết HIẾM HOI tối đa 1–2 lần trong cả bài ở S20+!
         imagination_walk_bars: Set[int] = set(rest_walk_bars)
-        hold_walk_meta: Dict[int, Tuple[int, int, int, Tuple[int, int, int]]] = {}  # chỉ dùng cho 1-2 lần cameo overlap3 hiếm hoi
-        # phoenix_motif_meta: tk -> (group_id, step_idx, template_key, pattern_tag, movement_family)
+        hold_walk_meta: Dict[int, Tuple[int, int, int, Tuple[int, int, int]]] = {}
         phoenix_motif_meta: Dict[int, Tuple[int, int, str, str, str]] = {}
-        is_sub17 = selected_meter <= 16
-        min_img_meter = 9 if is_sub17 else (12 if has_ln else 14)
+        triple_slam_map: Dict[int, str] = {}
+        # Keep S8-S10 beginner charts clean and readable (start Imagination walk-hold chains at S11+/S12+)
+        is_sub17 = (11 <= selected_meter <= 16)
+        min_img_meter = 11 if (has_ln or is_sub17) else 14
         if timing_map is not None and selected_ticks and selected_meter >= min_img_meter and not strict_no_crossover:
             total_m_ann = len(measure_roles)
             rest_bars_set = set()
@@ -2251,10 +2295,12 @@ class DDCBeatSyncGenerator:
                     or (selected_meter in (19, 20) and has_brk and has_drill)
                 )
                 if want_bd:
-                    n_bd = (
-                        4 if (selected_meter >= 22 and (is_mix or has_brk or has_drill))
-                        else (3 if (selected_meter >= 22 or (selected_meter == 21 and (has_brk or has_drill))) else 2)
-                    )
+                    if selected_meter >= 23:
+                        n_bd = 4 if (has_brk or has_drill) else (3 if is_mix else 2)
+                    elif selected_meter == 22:
+                        n_bd = 4 if (has_brk or has_drill) else (2 if is_mix else 2)
+                    else:
+                        n_bd = 3 if (selected_meter == 21 and (has_brk or has_drill)) else 2
                     bd_bars = [
                         bm_x for bm_x in _pick_climax_bars(
                             n_bd, min_gap_bars=5, allowed_mods=(1, 2, 3),
@@ -2287,9 +2333,9 @@ class DDCBeatSyncGenerator:
                 )
                 if want_bs:
                     if selected_meter >= 23:
-                        n_bs = 6 if (is_mix or has_brk) else 2
+                        n_bs = 6 if has_brk else (4 if is_mix else 2)
                     elif selected_meter == 22:
-                        n_bs = 5 if has_brk else (4 if is_mix else 2)
+                        n_bs = 5 if has_brk else (2 if is_mix else 2)
                     elif selected_meter == 21:
                         n_bs = 3 if has_brk else 2
                     else:
@@ -2321,7 +2367,7 @@ class DDCBeatSyncGenerator:
 
                 # D) Diagonal Jump-Gallop Cadence (chỉ đặt trên khuôn Drop có BPM cục bộ <= 215 BPM)
                 if allow_s18_boss_motifs and selected_meter >= 18 and (is_mix or has_brk) and not ((has_run or has_twist) and not has_brk):
-                    jg_cnt = 2 if selected_meter >= 22 else 1
+                    jg_cnt = 2 if (selected_meter >= 23 or (selected_meter == 22 and has_brk)) else 1
                     jg_bars = [
                         bm_x for bm_x in _pick_climax_bars(jg_cnt + 1, min_gap_bars=12, allowed_mods=(2, 3), min_progress_ratio=0.25)
                         if _is_brk_phrase_bar(bm_x)
@@ -2329,6 +2375,18 @@ class DDCBeatSyncGenerator:
                     for bm_j in jg_bars:
                         if _ann_bpm_at(bm_j) <= 215.0:
                             scheduled_phoenix.append((bm_j, "JUMP_GALLOP", "DDC_JumpGallop", "DDC_JUMP"))
+
+                # E) Boss Anchor-Hold Fast Jack (S21-S23): 1 foot holds 1-1.5s while the free foot fires rapid 1-panel jacks
+                if allow_s18_boss_motifs and selected_meter >= 21 and (is_mix or has_drill or has_ln):
+                    ahj_cnt = 2 if selected_meter >= 22 else 1
+                    ahj_bars = _pick_climax_bars(ahj_cnt, min_gap_bars=10, allowed_mods=(0, 1, 2, 3), min_progress_ratio=0.22)
+                    for idx_ahj, bm_ahj in enumerate(ahj_bars):
+                        loc_bpm_ahj = _ann_bpm_at(bm_ahj)
+                        if loc_bpm_ahj <= 195.0:
+                            tpl_ahj = ("ANCHOR_HOLD_JACK_16", "ANCHOR_HOLD_JACK_UPPER_16")[idx_ahj % 2]
+                        else:
+                            tpl_ahj = "ANCHOR_HOLD_JACK_8"
+                        scheduled_phoenix.append((bm_ahj, tpl_ahj, "DDC_AnchorHoldJack", "ANCHOR_HOLD_JACK"))
 
                 if scheduled_phoenix:
                     tick_set = set(selected_ticks)
@@ -2376,21 +2434,23 @@ class DDCBeatSyncGenerator:
             if timing_map is not None else 160.0,
             selected_meter,
         )["hold_sust_scale"])
-        is_boss_mix_brk = (selected_meter >= 21 and is_mix)
+        is_boss_mix_s23 = (selected_meter >= 23 and is_mix)
+        is_boss_mix_s21_22 = (21 <= selected_meter <= 22 and is_mix)
         n_sel_sk = max(1, len(active_skills))
         ordered_sk_list = list(sf_combo["skills"])
         # Khi ghép nhiều skill (vd BRACKET + TWIST), tiết chế mật độ Bracket để không nuốt chửng skill còn lại!
         brk_combo_scale = 0.65 if (has_brk and n_sel_sk >= 2) else 1.0
+        mix_dens_mult = 1.45 if is_boss_mix_s23 else (1.12 if is_boss_mix_s21_22 else 1.05)
         eff_jump_dens = min(
-            0.30 if selected_meter >= 22 else (0.20 if (has_brk and n_sel_sk >= 2) else 0.25),
-            max_jump_density * (1.85 * brk_combo_scale if has_brk else (1.75 if is_boss_mix_brk else 1.05)) * ann_brk_mult,
+            0.30 if (selected_meter >= 22 and (has_brk or is_boss_mix_s23)) else (0.16 if is_boss_mix_s21_22 else (0.20 if (has_brk and n_sel_sk >= 2) else 0.25)),
+            max_jump_density * (1.85 * brk_combo_scale if has_brk else mix_dens_mult) * ann_brk_mult,
         )
         max_jumps_verse = max(3, int(round(orig_n_ticks * max_jump_density * 0.72)))
         max_jumps_drop = max(3, int(round(orig_n_ticks * eff_jump_dens)))
         p_hi_verse = float(np.percentile(orig_prob_vals, 87)) if orig_prob_vals else 0.55
         drop_pct = (
             (60 if n_sel_sk >= 2 else 54) if has_brk
-            else (90 if ((has_run or has_twist) and not has_brk) else (56 if is_boss_mix_brk else 74))
+            else (90 if ((has_run or has_twist) and not has_brk) else (64 if is_boss_mix_s23 else (74 if is_boss_mix_s21_22 else 74)))
         )
         p_hi_drop = float(np.percentile(orig_prob_vals, drop_pct)) if orig_prob_vals else 0.50
 
@@ -2403,9 +2463,11 @@ class DDCBeatSyncGenerator:
         verse_min_jump_gap = 16 if selected_meter <= 13 else (12 if selected_meter <= 17 else 10)
         drop_min_jump_gap = (
             (6 if selected_meter <= 20 else 5) if (has_brk and n_sel_sk >= 2)
-            else ((5 if selected_meter <= 20 else 4) if (has_brk or is_boss_mix_brk)
-                  else (16 if ((has_run or has_twist) and not has_brk)
-                        else (10 if selected_meter <= 13 else (7 if selected_meter <= 17 else 5))))
+            else ((5 if selected_meter <= 20 else 4) if has_brk
+                  else (5 if is_boss_mix_s23
+                        else (7 if is_boss_mix_s21_22
+                              else (16 if ((has_run or has_twist) and not has_brk)
+                                    else (10 if selected_meter <= 13 else (7 if selected_meter <= 17 else 5))))))
         )
         total_m_for_arc = max(1, len(measure_roles))
 
@@ -2638,6 +2700,12 @@ class DDCBeatSyncGenerator:
                 jumps_used += 1
                 last_jump_tick = tk
 
+            # Cap high-level S22-S23 breather holds to 1-2 seconds max (<= 1.85s) so holds stay brief and crisp
+            if hold_end_tick is not None and selected_meter >= 22 and timing_map is not None:
+                t_hold_start = timing_map.beat_to_time(tk * 0.25)
+                while hold_end_tick > tk + 2 and (timing_map.beat_to_time(hold_end_tick * 0.25) - t_hold_start) > 1.85:
+                    hold_end_tick -= 1
+
             # Kẹp an toàn tuyệt đối đuôi Hold không bao giờ tràn quá cuối bài audio
             if hold_end_tick is not None and max_end_tick is not None:
                 hold_end_tick = min(hold_end_tick, max_end_tick - 1)
@@ -2779,6 +2847,7 @@ class DDCBeatSyncGenerator:
         brain_grid_probs: Optional[np.ndarray] = None,
         audio_listen_mode: str = "FAST",
         marathon_mode: bool = False,
+        music_follow: bool = False,
         log_fn: Optional[Callable[[str], None]] = None,
         progress_cb: Optional[Callable[[int], None]] = None,
     ) -> Tuple[Dict[float, str], List[FootTraceEvent], Dict[int, MeasurePacingPlan], Dict[str, int], Dict[str, Any]]:
@@ -2955,6 +3024,24 @@ class DDCBeatSyncGenerator:
             "refined_measure_roles": eff_measure_roles,
         }
 
+        phrase_focus_map = NativeAudioListener.analyze_phrase_instruments(
+            total_measures=total_measures,
+            measure_roles=measure_roles,
+            measure_drives=measure_drives,
+            measure_rms=measure_rms,
+            ddc_tick_grid=ddc_tick_grid,
+            stem_grid=stem_grid,
+            measure_musical_ctx=measure_musical_ctx,
+        )
+        if log_fn and phrase_focus_map:
+            fc_counts: Dict[str, int] = {}
+            for _fv in phrase_focus_map.values():
+                fc_counts[_fv] = fc_counts.get(_fv, 0) + 1
+            log_fn(
+                "[NATIVE EAR] Phrase instrument lock: "
+                + ", ".join(f"{k}={v}" for k, v in sorted(fc_counts.items()))
+            )
+
         selected_ticks, tick_probs, tick_scores, pick_stats = self._pick_ddc_ticks(
             probs_100hz=probs_100hz,
             peak_indices=peak_indices,
@@ -2979,6 +3066,7 @@ class DDCBeatSyncGenerator:
             v3_event_probs=v3_event_probs,
             v3_bar_role_probs=v3_bar_role_probs,
             stem_grid=stem_grid,
+            phrase_focus_map=phrase_focus_map,
         )
 
         if log_fn:
@@ -3121,6 +3209,53 @@ class DDCBeatSyncGenerator:
             sudden_drop_bars=sudden_drop_bars,
             sustain_hold_anchors=pick_stats.get("sustain_hold_anchors"),
         )
+
+        # Pillar 2: Auto-detect genuine 1/12 triplet measures (excluding busy hold/motif bars & marathon)
+        triplet_measures: Set[int] = set()
+        if not marathon_mode and raw_events and probs_100hz is not None:
+            busy_tri_bars: Set[int] = set()
+            for ev_t in raw_events:
+                et_t = str(ev_t.get("type", "TAP"))
+                if et_t != "TAP" or ev_t.get("hold_end_tick") is not None:
+                    bm_t = int(ev_t["measure"])
+                    busy_tri_bars.add(bm_t)
+                    if ev_t.get("hold_end_tick") is not None:
+                        for bm_span in range(bm_t, int(ev_t["hold_end_tick"]) // 16 + 1):
+                            busy_tri_bars.add(bm_span)
+            triplet_measures = NativeAudioListener.detect_triplet_measures(
+                probs_100hz=probs_100hz,
+                timing_map=timing_map,
+                total_measures=total_measures,
+                intro_skip_beats=intro_skip_beats,
+                last_active_measure=last_active_measure,
+                measure_roles=measure_roles,
+                selected_meter=selected_meter,
+                marathon_mode=marathon_mode,
+                busy_bars=busy_tri_bars,
+            )
+            if triplet_measures:
+                tri_replaced: List[Dict[str, Any]] = []
+                for ev_t in raw_events:
+                    if int(ev_t["measure"]) not in triplet_measures:
+                        tri_replaced.append(ev_t)
+                for m_tri in sorted(triplet_measures):
+                    r_tri = measure_roles[m_tri] if m_tri < len(measure_roles) else "RAMP"
+                    tri_evs = NativeAudioListener.build_triplet_measure_events(
+                        measure_idx=m_tri,
+                        probs_100hz=probs_100hz,
+                        timing_map=timing_map,
+                        ddc_tick_grid=ddc_tick_grid,
+                        role=r_tri,
+                        selected_meter=selected_meter,
+                    )
+                    tri_replaced.extend(tri_evs)
+                tri_replaced.sort(key=lambda e: float(e["beat"]))
+                raw_events = tri_replaced
+                if log_fn:
+                    log_fn(
+                        f"[NATIVE EAR] Detected {len(triplet_measures)} native 1/12 triplet bar(s): "
+                        + ", ".join(f"M{m_t:02d}" for m_t in sorted(triplet_measures)[:8])
+                    )
 
         if marathon_mode and raw_events and marathon_bar_skill:
             # Align event types inside energetic marathon bars while keeping calm/rest/triple impacts intact
@@ -3267,9 +3402,25 @@ class DDCBeatSyncGenerator:
         last_repeat_chain_lane = -1
         last_pitch_v = 0.5
         _lane_y_height = {0: 0.0, 4: 0.0, 2: 0.5, 1: 1.0, 3: 1.0}
+        last_event_was_open_jump = False
+        last_open_jump_time = -99.0
+        last_emitted_tick = -999
+        pending_hold_heads: Dict[int, int] = {}
+        last_hold_tail_tick = -999
+        last_hold_dur_ticks = 0
+        _UNHEALTHY_WHIP_TRIGRAMS = {
+            (1, 4, 3), (3, 0, 1),
+            (0, 3, 1), (4, 1, 3),
+            (1, 4, 0), (3, 0, 4),
+        }
+        _WALL_TRAP_TRIGRAMS = {
+            (3, 0, 1), (4, 0, 1), (3, 1, 0), (4, 1, 0),
+            (0, 3, 4), (1, 3, 4), (0, 4, 3), (1, 4, 3),
+        }
 
         def _flush_tails_up_to(limit_tick: int) -> None:
             nonlocal state, prev_active, consec_16_singles, last_under_hold_was_bracket, last_under_hold_bracket_pair
+            nonlocal last_hold_tail_tick, last_hold_dur_ticks
             due = sorted([(etk, ln) for ln, etk in pending_hold_tails.items() if etk <= limit_tick])
             # Nhóm theo end_tick nếu có nhiều tail cùng tick
             grouped: Dict[int, List[int]] = {}
@@ -3281,6 +3432,9 @@ class DDCBeatSyncGenerator:
                 for ln in lanes_to_close:
                     arr[ln] = "3"
                     pending_hold_tails.pop(ln, None)
+                    head_tk_h = pending_hold_heads.pop(ln, etk - 4)
+                    last_hold_tail_tick = etk
+                    last_hold_dur_ticks = max(1, etk - head_tk_h)
                     imagination_hold_lanes.discard(ln)
                 row_t = "".join(arr)
                 b_t = etk * 0.25
@@ -3333,6 +3487,26 @@ class DDCBeatSyncGenerator:
 
             # Đóng sạch mọi Hold Tail đã đến hạn TRƯỚC tick hiện tại
             _flush_tails_up_to(tk - 1)
+
+            # Enforce >= 1/16 hold-release transition gap before Jumps/Brackets/new Holds (non-walk-hold)
+            if ev_type in ("JUMP", "BRACKET", "HOLD", "DOUBLE_HOLD"):
+                for ln_gap, etk_gap in list(pending_hold_tails.items()):
+                    if etk_gap == tk and ln_gap not in imagination_hold_lanes:
+                        head_gap = pending_hold_heads.get(ln_gap, tk - 4)
+                        if (tk - 1) > head_gap and ((tk - 1) * 0.25) not in event_map:
+                            pending_hold_tails[ln_gap] = tk - 1
+                _flush_tails_up_to(tk - 1)
+
+            # Music Follow strict audio gate: drop phantom taps during near-silent pockets
+            if (
+                music_follow
+                and ev_type == "TAP"
+                and not state.active_holds
+                and float(ev.get("local_rms", 0.5)) < 0.14
+                and float(ev.get("prob", 0.5)) < 0.36
+            ):
+                consec_16_singles = 0
+                continue
 
             # Đồng bộ lịch sử token đã commit cho Stepmaker Transformer & dự đoán phân bố bước kế tiếp (V1 26 lớp hoặc V2 36 lớp)
             ai_logp: Optional[np.ndarray] = None
@@ -3406,6 +3580,8 @@ class DDCBeatSyncGenerator:
                         recent_lanes.append(t_lane)
                         consec_16_singles = 0
                         last_single_tick = -999
+                        last_event_was_open_jump = False
+                        last_emitted_tick = tk
                         hw_group_active_seq[hw_gid] = seq_try
                         pattern_usage["DDC_CrossoverHoldWalk"] = pattern_usage.get("DDC_CrossoverHoldWalk", 0) + 1
                         hw_placed = True
@@ -3452,6 +3628,9 @@ class DDCBeatSyncGenerator:
                         continue
                     is_ds, is_jk = self._is_ds_violation(prev_active, l_im, r_im, cur_time, state, selected_meter)
                     if is_ds or is_jk:
+                        continue
+                    # Never hold back corner with opposite foot (prevents HOLD_LEG_TANGLE on DL/DR)
+                    if want_img_hold and ((lane == 0 and r_im and not l_im) or (lane == 4 and l_im and not r_im)):
                         continue
                     # Chấm điểm dáng đi chân kiểu Imagination: luân phiên qua 5 nút, khuyến khích chéo chân mềm (L->3, R->1) và tránh lặp 2 nút!
                     sc = cost_im
@@ -3511,6 +3690,8 @@ class DDCBeatSyncGenerator:
                     recent_lanes.append(lane)
                     consec_16_singles = 0 if want_img_hold else 1
                     last_single_tick = -999 if want_img_hold else tk
+                    last_event_was_open_jump = False
+                    last_emitted_tick = tk
                     pattern_usage[tag_im] = pattern_usage.get(tag_im, 0) + 1
                     _t_im = _row_to_ai_tok(row_im)
                     if _t_im is not None:
@@ -3524,15 +3705,19 @@ class DDCBeatSyncGenerator:
                 if ev_type == "IMAGINATION_HOLD":
                     ev_type = "TAP"
 
-            # Xác định ngữ cảnh đối xứng câu nhạc 4/8 khuôn (Mirror Phrasing)
+            # Xác định ngữ cảnh đối xứng câu nhạc 4/8 khuôn & phát triển chủ đề (Thematic Phrase Evolution)
             p_idx = m // 4
             rel_tick = tk - p_idx * 64
+            cur_phrase_focus = phrase_focus_map.get(p_idx, "FULL_DROP")
+            src_orig_lane: Optional[int] = None
             mirror_target_lane: Optional[int] = None
             src_p = phrase_sim_map.get(p_idx)
             if src_p is not None and src_p in phrase_lane_memory and rel_tick in phrase_lane_memory[src_p]:
-                mirror_target_lane = 4 - phrase_lane_memory[src_p][rel_tick]
+                src_orig_lane = phrase_lane_memory[src_p][rel_tick]
+                mirror_target_lane = 4 - src_orig_lane
             elif p_idx % 2 == 1 and (p_idx - 1) in phrase_lane_memory and rel_tick in phrase_lane_memory[p_idx - 1]:
-                mirror_target_lane = 4 - phrase_lane_memory[p_idx - 1][rel_tick]
+                src_orig_lane = phrase_lane_memory[p_idx - 1][rel_tick]
+                mirror_target_lane = 4 - src_orig_lane
 
             # Cập nhật chính sách Dải BPM theo BPM CỤC BỘ của khuôn hiện tại (hỗ trợ bài Multi-BPM 80 -> 190 BPM!)
             gen_bpm_policy = gen_bar_policies[m] if m < len(gen_bar_policies) else gen_bar_policies[0]
@@ -3645,6 +3830,8 @@ class DDCBeatSyncGenerator:
                         consec_same_lane = 0
                         consec_16_singles = 0
                         last_single_tick = -999
+                        last_event_was_open_jump = False
+                        last_emitted_tick = tk
                         last_triple_emitted_tick = tk
                         triple_emitted_cnt += 1
                         if not is_acoustic_slam:
@@ -3698,6 +3885,8 @@ class DDCBeatSyncGenerator:
                             consec_same_lane = 0
                             consec_16_singles = 0
                             last_single_tick = -999
+                            last_event_was_open_jump = False
+                            last_emitted_tick = tk
                             double_hold_rot += 1
                             hold_count_started += 1
                             pattern_usage["DDC_DoubleHold"] = pattern_usage.get("DDC_DoubleHold", 0) + 1
@@ -3765,7 +3954,7 @@ class DDCBeatSyncGenerator:
                             is_ds_px = True
                             if ok_px and next_st is not None:
                                 is_ds_px, is_jk_px = self._is_ds_violation(prev_active, l_px, r_px, cur_time, state, selected_meter)
-                                if is_jk_px:
+                                if is_jk_px and not px_tpl.startswith("ANCHOR_HOLD_JACK_"):
                                     is_ds_px = True
                             if ok_px and next_st is not None and not is_ds_px:
                                 event_map[beat] = row_px
@@ -3805,6 +3994,8 @@ class DDCBeatSyncGenerator:
                                     recent_lanes.append(last_lane)
                                 consec_16_singles = 0
                                 last_single_tick = -999
+                                last_event_was_open_jump = False
+                                last_emitted_tick = tk
                                 pattern_usage[px_tag] = pattern_usage.get(px_tag, 0) + 1
                                 _t_px = _row_to_ai_tok(row_px)
                                 if _t_px is not None:
@@ -3838,6 +4029,10 @@ class DDCBeatSyncGenerator:
                         pair_pool = list(_ALL_JUMP_PAIRS)
                     is_br_tag = False
 
+                prev_ev_gap = (tk - last_emitted_tick) if last_emitted_tick >= 0 else 16
+                next_ev_gap = (int(raw_events[ev_idx + 1]["tick"]) - tk) if (ev_idx + 1 < n_events) else 16
+                in_fast_stream = (prev_ev_gap <= 2 or next_ev_gap <= 2)
+
                 best_pair_choice = None
                 for pair in pair_pool:
                     row_p = self._build_pair_row(pair[0], pair[1])
@@ -3862,6 +4057,12 @@ class DDCBeatSyncGenerator:
                     if pair in recent_jump_pairs:
                         rec_idx = list(recent_jump_pairs).index(pair)
                         sc += 4.5 + 1.2 * rec_idx
+                    # Pad-friendly stream layering: prefer center-anchored jumps inside fast streams and avoid open jumpstream spam
+                    if ev_type == "JUMP" and in_fast_stream:
+                        if 2 in pair:
+                            sc -= 1.8
+                        elif (cur_time - last_open_jump_time) <= 1.25:
+                            sc += 3.5
                     # Ưu tiên đối xứng cao độ: bass mạnh -> có 0/4/2, cao độ sáng -> có 1/3
                     if bass_v > high_v + 0.12 and (0 in pair or 4 in pair):
                         sc -= 0.7
@@ -3911,6 +4112,10 @@ class DDCBeatSyncGenerator:
                     last_lane = pair[1] if len(r_p) >= len(l_p) else pair[0]
                     consec_16_singles = 0
                     last_single_tick = -999
+                    last_event_was_open_jump = (ev_type == "JUMP" and not is_br_used and 2 not in pair)
+                    if last_event_was_open_jump:
+                        last_open_jump_time = cur_time
+                    last_emitted_tick = tk
                     pattern_usage[pat_tag] = pattern_usage.get(pat_tag, 0) + 1
                     _t_jp = _row_to_ai_tok(row_p)
                     if _t_jp is not None:
@@ -3979,6 +4184,8 @@ class DDCBeatSyncGenerator:
                     under_hold_brk_bars.add(m)
                     consec_16_singles = 0
                     last_single_tick = -999
+                    last_event_was_open_jump = False
+                    last_emitted_tick = tk
                     pattern_usage["DDC_HoldBracketTap"] = pattern_usage.get("DDC_HoldBracketTap", 0) + 1
                     chosen_ok = True
                     break
@@ -4156,7 +4363,19 @@ class DDCBeatSyncGenerator:
                     )
                     or timbre_repeat_ok
                 )
-                if is_jk or (lane == last_lane and (tk - last_single_tick) <= 2 and not allow_safe_mini_jack):
+                # Allow deliberate Boss Anchor-Hold 1-panel jacks on S21-S23 when the opposite foot anchors a hold
+                boss_anchor_jack_ok = (
+                    selected_meter >= 21
+                    and not is_hold
+                    and bool(state.active_holds)
+                    and lane == last_lane
+                    and consec_same_lane < 5
+                    and (
+                        (l_l and not r_l and "R" in state.active_holds.values())
+                        or (r_l and not l_l and "L" in state.active_holds.values())
+                    )
+                )
+                if (is_jk and not boss_anchor_jack_ok) or (lane == last_lane and (tk - last_single_tick) <= 2 and not allow_safe_mini_jack and not boss_anchor_jack_ok):
                     continue
 
                 sc = cost_l
@@ -4207,7 +4426,9 @@ class DDCBeatSyncGenerator:
                     sc -= ai_w * float(ai_logp[ai_tid])
 
                 if lane == last_lane:
-                    if timbre_repeat_ok and (bass_v >= 0.42 or high_v >= 0.48 or sim_prev2_v >= 0.86):
+                    if boss_anchor_jack_ok:
+                        sc -= 2.20
+                    elif timbre_repeat_ok and (bass_v >= 0.42 or high_v >= 0.48 or sim_prev2_v >= 0.86):
                         sc -= (1.55 if consec_same_lane == 0 else 1.25)
                     elif allow_safe_mini_jack and bass_v >= 0.48 and int(ev["in_bar"]) % 4 == 0:
                         sc -= 1.35
@@ -4231,28 +4452,67 @@ class DDCBeatSyncGenerator:
                 if not is_hold:
                     y_cur = _lane_y_height[lane]
                     y_prev = _lane_y_height.get(last_lane, 0.5)
-                    if pitch_delta >= 0.09:
+                    melodic_focus = cur_phrase_focus in ("VOCAL", "MELODY")
+                    pitch_step_w = 1.95 if music_follow else (1.35 if melodic_focus else 0.95)
+                    pitch_end_w = 1.15 if music_follow else (0.80 if melodic_focus else 0.55)
+                    if pitch_delta >= (0.07 if (music_follow or melodic_focus) else 0.09):
                         if y_cur > y_prev:
-                            sc -= 0.95
+                            sc -= pitch_step_w
                         elif y_cur < y_prev:
-                            sc += 0.45
-                    elif pitch_delta <= -0.09:
+                            sc += (0.85 if music_follow else 0.45)
+                    elif pitch_delta <= (-0.07 if (music_follow or melodic_focus) else -0.09):
                         if y_cur < y_prev:
-                            sc -= 0.95
+                            sc -= pitch_step_w
                         elif y_cur > y_prev:
-                            sc += 0.45
-                    if pitch_v >= 0.72 and lane in (1, 3):
-                        sc -= 0.55
-                    elif pitch_v <= 0.28 and bass_v >= 0.50 and lane in (0, 2, 4):
-                        sc -= 0.55
+                            sc += (0.85 if music_follow else 0.45)
+                    if pitch_v >= (0.68 if (music_follow or melodic_focus) else 0.72) and lane in (1, 3):
+                        sc -= pitch_end_w
+                    elif pitch_v <= (0.32 if (music_follow or melodic_focus) else 0.28) and (music_follow or bass_v >= 0.50) and lane in (0, 2, 4):
+                        sc -= pitch_end_w
 
-                # Strong structural chorus/repeat-phrase mirroring when Chroma similarity matches an earlier phrase
+                # Prevent short-hold stance reset traps: avoid immediate forced crossover right after a brief hold
                 if (
-                    mirror_target_lane is not None
-                    and lane == mirror_target_lane
-                    and phrase_motif != "DEEP_TWIST"
+                    not is_hold
+                    and 0 <= (tk - last_hold_tail_tick) <= 2
+                    and 0 < last_hold_dur_ticks <= 4
+                    and next_st.body_facing in (BodyOrientation.LEFT_CROSS, BodyOrientation.RIGHT_CROSS)
                 ):
-                    sc -= (2.35 if stream_flavor == "ARC_FLOW" else 1.45)
+                    sc += 5.5
+
+                # Natural opening foot placement on first note or after long rest (>= 1 bar or >= 1.8s)
+                is_fresh_entry = (
+                    (not all_trace_events)
+                    or (last_emitted_tick >= 0 and (tk - last_emitted_tick) >= 16)
+                    or (state.previous_event_beat >= 0 and (cur_time - state.previous_event_time) >= 1.80)
+                )
+                if is_fresh_entry:
+                    if lane in (0, 1) and r_l and not l_l:
+                        sc += 18.0
+                    elif lane in (3, 4) and l_l and not r_l:
+                        sc += 18.0
+                    if next_st.body_facing in (BodyOrientation.LEFT_CROSS, BodyOrientation.RIGHT_CROSS):
+                        sc += 14.0
+                    elif ((lane in (0, 1) and l_l) or (lane in (3, 4) and r_l)) and next_st.body_facing == BodyOrientation.FORWARD:
+                        sc -= 2.0
+
+                # Post-open-jump anti-ambiguity: avoid ambiguous center tap or immediate crossover after open jumps
+                if last_event_was_open_jump:
+                    if lane == 2:
+                        sc += 3.4
+                    if next_st.body_facing in (BodyOrientation.LEFT_CROSS, BodyOrientation.RIGHT_CROSS):
+                        sc += 4.2
+                    elif lane in (0, 1, 3, 4) and next_st.body_facing == BodyOrientation.FORWARD:
+                        sc -= 2.2
+
+                # Pillar 4: Thematic Phrase Evolution (echo motif first 62.5%, evolve turnaround final 37.5%)
+                sc += ThematicPhraseEvolution.lane_evolution_bonus(
+                    rel_tick=rel_tick,
+                    lane=lane,
+                    src_lane=src_orig_lane,
+                    phrase_motif=phrase_motif,
+                    stream_flavor=stream_flavor,
+                    is_drop_zone=is_drop_zone,
+                )
 
                 drop_twist_active = is_drop_zone and has_twist
                 if is_consec_16 and next_st.body_facing in (BodyOrientation.LEFT_CROSS, BodyOrientation.RIGHT_CROSS):
@@ -4408,8 +4668,20 @@ class DDCBeatSyncGenerator:
                         if lane == tail_osc[-2] and len(set(tail_osc)) <= 2:
                             sc += 4.2
 
-                # 7. Khi Hold Head: tránh xoắn chéo + xoay đều 4 góc (0, 4, 1, 3) & đổi bên chân Hold để tuyệt đối không lặp!
+                # 7. Khi Hold Head: ưu tiên Red-Hold (UL/UR) hơn Blue-Hold (DL/DR) cho Center access + xoay đều 4 góc!
                 if is_hold:
+                    if (lane == 0 and r_l and not l_l) or (lane == 4 and l_l and not r_l):
+                        continue
+                    has_under_taps = (
+                        ev.get("hold_end_tick") is not None
+                        and (ev_idx + 1 < n_events)
+                        and int(raw_events[ev_idx + 1]["tick"]) < int(ev["hold_end_tick"])
+                    )
+                    if has_under_taps or selected_meter >= 14:
+                        if lane in (1, 3):
+                            sc -= 1.45
+                        elif lane in (0, 4):
+                            sc += 1.65
                     if next_st.body_facing in (BodyOrientation.LEFT_CROSS, BodyOrientation.RIGHT_CROSS):
                         sc += 2.2
                     if lane == last_hold_lane:
@@ -4437,9 +4709,23 @@ class DDCBeatSyncGenerator:
                     elif lane in last_under_hold_bracket_pair:
                         sc += 2.6
 
-                # 8. Chống xoay hông đột ngột >= 145° trong 1/16 (OVER_TWIST)
+                # 8. Chống xoay hông đột ngột >= 145° trong 1/16 (OVER_TWIST), Wall Traps & quất hông chéo gắt ở BPM cao
                 if self._would_over_twist(state, l_l, r_l, cur_time, selected_meter):
                     sc += 35.0
+                if not drop_drill_active and not is_hold and cand_3g in _WALL_TRAP_TRIGRAMS:
+                    sc += 14.0
+                dt_step_cur = (cur_time - state.previous_event_time) if state.previous_event_beat >= 0 else 1.0
+                if is_consec_16 and not drop_twist_active and dt_step_cur < 0.110:
+                    if cand_3g in _UNHEALTHY_WHIP_TRIGRAMS:
+                        sc += (18.0 if dt_step_cur < 0.090 else 12.0)
+                    if (
+                        dt_step_cur < 0.095
+                        and (
+                            (state.body_facing == BodyOrientation.LEFT_CROSS and next_st.body_facing == BodyOrientation.RIGHT_CROSS)
+                            or (state.body_facing == BodyOrientation.RIGHT_CROSS and next_st.body_facing == BodyOrientation.LEFT_CROSS)
+                        )
+                    ):
+                        sc += 10.0
 
                 candidates_lane.append((sc, lane, row_l, next_st, cost_l, rsn_l, l_l, r_l))
 
@@ -4465,8 +4751,49 @@ class DDCBeatSyncGenerator:
                 consec_16_singles = 0
                 continue
 
-            candidates_lane.sort(key=lambda x: x[0])
-            _, lane, row_l, next_st, cost_l, rsn_l, l_l, r_l = candidates_lane[0]
+            # Pillar 3: Receding-horizon Beam Search lookahead (4 steps) for contiguous tap runs
+            chosen_tuple = None
+            if (
+                not is_hold
+                and not marathon_mode
+                and not state.active_holds
+                and len(candidates_lane) >= 2
+                and (ev_idx + 2) < n_events
+            ):
+                fut_taps: List[Dict[str, Any]] = []
+                prev_b_lk = beat
+                for lk_i in range(ev_idx + 1, min(n_events, ev_idx + 5)):
+                    fev_c = raw_events[lk_i]
+                    if str(fev_c.get("type", "TAP")) != "TAP" or fev_c.get("hold_end_tick") is not None:
+                        break
+                    fb_c = float(fev_c["beat"])
+                    if (fb_c - prev_b_lk) > 1.05 or (fb_c - prev_b_lk) <= 0.0:
+                        break
+                    fut_taps.append(fev_c)
+                    prev_b_lk = fb_c
+                if len(fut_taps) >= 2:
+                    chosen_tuple = SingleBeamPhrasePlanner.choose_best_lane_with_lookahead(
+                        base_candidates=candidates_lane,
+                        future_events=fut_taps,
+                        timing_map=timing_map,
+                        selected_meter=selected_meter,
+                        strict_no_crossover=strict_no_crossover,
+                        allow_twists=allow_twists,
+                        drop_twist_active=(is_drop_zone and has_twist),
+                        phrase_focus=cur_phrase_focus,
+                        music_follow=music_follow,
+                        is_ds_fn=self._is_ds_violation,
+                        over_twist_fn=self._would_over_twist,
+                        prev_lane_before=prev_lane_before,
+                        last_lane=last_lane,
+                        cur_time=cur_time,
+                        beam_width=8,
+                    )
+
+            if chosen_tuple is None:
+                candidates_lane.sort(key=lambda x: x[0])
+                chosen_tuple = candidates_lane[0]
+            _, lane, row_l, next_st, cost_l, rsn_l, l_l, r_l = chosen_tuple
             if marathon_mode and stream_flavor == "MARATHON_RUN" and mar_guided_lane is not None and lane != mar_guided_lane:
                 mar_guided_seq = []
                 mar_guided_pos = 0
@@ -4495,6 +4822,7 @@ class DDCBeatSyncGenerator:
 
             if is_hold and ev["hold_end_tick"] is not None:
                 pending_hold_tails[lane] = int(ev["hold_end_tick"])
+                pending_hold_heads[lane] = tk
 
             # Cập nhật trạng thái bước chân & đối xứng câu nhạc
             state = next_st
@@ -4524,6 +4852,8 @@ class DDCBeatSyncGenerator:
             last_lane = lane
             last_pitch_v = pitch_v
             recent_lanes.append(lane)
+            last_event_was_open_jump = False
+            last_emitted_tick = tk
             phrase_lane_memory.setdefault(p_idx, {})[rel_tick] = lane
 
             if is_hold:

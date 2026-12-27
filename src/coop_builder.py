@@ -144,6 +144,8 @@ class CoopX2Builder:
                 return False
         return True
 
+    _VERTICAL_FLIP_LOCAL: Tuple[int, ...] = (1, 0, 2, 4, 3)
+
     @classmethod
     def _map_base_lanes(
         cls,
@@ -151,11 +153,15 @@ class CoopX2Builder:
         swapped: bool,
         is_mirror: bool,
         point_mirror: bool = False,
+        vertical_flip: bool = False,
     ) -> Tuple[int, int]:
         p1_ln = (5 + lane) if swapped else lane
         if point_mirror:
             return p1_ln, cls._POINT_MIRROR[p1_ln]
-        p2_local = (4 - lane) if is_mirror else lane
+        if vertical_flip:
+            p2_local = cls._VERTICAL_FLIP_LOCAL[lane]
+        else:
+            p2_local = (4 - lane) if is_mirror else lane
         p2_ln = p2_local if swapped else (5 + p2_local)
         return p1_ln, p2_ln
 
@@ -1123,22 +1129,22 @@ class CoopX2Builder:
             crosses_start = any(hb < p_start_b - 1e-6 and tb >= p_start_b - 1e-6 for hb, tb, _ in hold_spans)
 
             if is_kpop_casual:
-                if p_idx == 0 or all_quiet or (p_idx % 2 == 0 and not crosses_start):
-                    style = prev_style if crosses_start else "UNISON"
-                else:
-                    style = prev_style if crosses_start else ("X_MIRROR" if p_idx % 4 == 1 else "POINT_MIRROR")
-            else:
-                if p_idx == 0 or all_quiet or (p_idx % 4 == 0 and not crosses_start):
+                if p_idx == 0 or all_quiet:
                     style = prev_style if crosses_start else "UNISON"
                 elif not crosses_start:
-                    # Ưu tiên gợi ý đội hình thật từ Co-op x2 Transformer (nếu đã nạp), luân phiên tránh lặp 3 câu giống hệt nhau
+                    # Cycle 4 distinct 2-player formations (anti-copy-paste variation)
+                    style = ("UNISON", "VERTICAL_FLIP", "X_MIRROR", "POINT_MIRROR")[p_idx % 4]
+                else:
+                    style = prev_style
+            else:
+                if p_idx == 0 or all_quiet:
+                    style = prev_style if crosses_start else "UNISON"
+                elif not crosses_start:
                     ai_pref = coop_ai_phrase_pref.get(p_idx)
                     if ai_pref in ("X_MIRROR", "POINT_MIRROR", "UNISON") and not (ai_pref == prev_style and p_idx >= 2 and phrase_style.get(p_idx - 2) == ai_pref):
-                        style = ai_pref
-                    elif (not has_climax and p_idx % 2 == 1) or (p_idx % 4 == 2):
-                        style = "X_MIRROR"
+                        style = "VERTICAL_FLIP" if (ai_pref == "UNISON" and p_idx % 4 == 3) else ai_pref
                     else:
-                        style = "POINT_MIRROR"
+                        style = ("UNISON", "X_MIRROR", "VERTICAL_FLIP", "POINT_MIRROR")[p_idx % 4]
                 else:
                     style = prev_style
 
@@ -1170,6 +1176,7 @@ class CoopX2Builder:
         def _emit_row(b_val: float, row_str: str, pad_right: bool, mode_style: str) -> Tuple[Set[int], Set[int]]:
             is_pm = (mode_style == "POINT_MIRROR")
             is_xm = (mode_style == "X_MIRROR")
+            is_vf = (mode_style == "VERTICAL_FLIP")
             is_relay_p1 = (mode_style == "RELAY_P1")
             is_relay_p2 = (mode_style == "RELAY_P2")
             is_asym_p1 = (mode_style == "ASYM_DUET_P1")
@@ -1203,7 +1210,9 @@ class CoopX2Builder:
             for ln, ch in enumerate(row_str):
                 if ch not in ("1", "2"):
                     continue
-                p1_ln, p2_ln = cls._map_base_lanes(ln, pad_right, is_mirror=is_xm, point_mirror=use_pm_map)
+                p1_ln, p2_ln = cls._map_base_lanes(
+                    ln, pad_right, is_mirror=is_xm, point_mirror=use_pm_map, vertical_flip=is_vf
+                )
                 if is_relay_p2:
                     target_p1, target_p2 = None, p2_ln
                 elif is_relay_p1:
@@ -1259,6 +1268,7 @@ class CoopX2Builder:
         def _preview_next_tap(after_beat_incl: float, pad_right: bool, mode_style: str) -> Tuple[Set[int], Set[int], Optional[float]]:
             is_pm = (mode_style == "POINT_MIRROR")
             is_xm = (mode_style == "X_MIRROR")
+            is_vf = (mode_style == "VERTICAL_FLIP")
             for b_n in sorted_beats:
                 if b_n < after_beat_incl - 1e-6:
                     continue
@@ -1268,7 +1278,9 @@ class CoopX2Builder:
                 np1, np2 = set(), set()
                 for ln, ch in enumerate(r_n):
                     if ch in ("1", "2"):
-                        l1, l2 = cls._map_base_lanes(ln, pad_right, is_mirror=is_xm, point_mirror=is_pm)
+                        l1, l2 = cls._map_base_lanes(
+                            ln, pad_right, is_mirror=is_xm, point_mirror=is_pm, vertical_flip=is_vf
+                        )
                         np1.add(l1)
                         np2.add(l2)
                 if np1 or np2:
@@ -1343,16 +1355,16 @@ class CoopX2Builder:
                     measures_on_side += 1
                     continue
 
-            # Keep both players actively dancing across calm/breakdown sections via Asymmetric Duet and Call-and-Response
+            # Keep both players actively dancing across calm/breakdown sections via Asymmetric Duet and Vertical Flip
             if m_role in ("WARMUP", "COOLDOWN"):
                 duet_turn = (m // 2) % 2
                 eff_style = "ASYM_DUET_P1" if duet_turn == 0 else "ASYM_DUET_P2"
             elif m_role == "BREAKDOWN":
-                eff_style = "CALL_RESPONSE" if (m % 2 == 0) else ("ASYM_DUET_P1" if (m // 2) % 2 == 0 else "ASYM_DUET_P2")
+                eff_style = "VERTICAL_FLIP" if (m % 2 == 0) else ("ASYM_DUET_P1" if (m // 2) % 2 == 0 else "ASYM_DUET_P2")
             elif m_role == "REST":
-                eff_style = "CALL_RESPONSE"
+                eff_style = "ASYM_DUET_P1" if (m % 2 == 0) else "ASYM_DUET_P2"
             else:
-                eff_style = style_loc if style_loc in ("POINT_MIRROR", "X_MIRROR", "UNISON") else "POINT_MIRROR"
+                eff_style = style_loc if style_loc in ("POINT_MIRROR", "X_MIRROR", "VERTICAL_FLIP", "UNISON") else "POINT_MIRROR"
 
             if m in swap_windows:
                 _, w_s, w_e, bridge_beats = swap_windows[m]
@@ -1404,8 +1416,9 @@ class CoopX2Builder:
                 m >= 4
                 and m < eff_measures - 2
                 and m_role in ("NORMAL", "RAMP", "CLIMAX")
+                and style_loc != "UNISON"
                 and (m % 4 in (1, 2))
-                and (m - last_interlock_m >= (6 if is_kpop_casual else 5))
+                and (m - last_interlock_m >= (4 if is_kpop_casual else 3))
                 and not active_single_map
                 and not active_p1_lanes
                 and not active_p2_lanes
@@ -1500,11 +1513,11 @@ class CoopX2Builder:
             next_role = measure_roles[next_m] if next_m < len(measure_roles) else "NORMAL"
             is_phrase_boundary = (next_m % 4 == 0) or (eff_measures <= 56)
             if (
-                eff_style in ("POINT_MIRROR", "X_MIRROR")
+                eff_style in ("POINT_MIRROR", "X_MIRROR", "VERTICAL_FLIP")
                 and measures_on_side >= cross_min_measures
                 and is_phrase_boundary
                 and next_m < eff_measures
-                and next_style in ("POINT_MIRROR", "X_MIRROR")
+                and next_style in ("POINT_MIRROR", "X_MIRROR", "VERTICAL_FLIP")
                 and next_role not in ("REST", "BREAKDOWN", "WARMUP", "COOLDOWN")
                 and not active_single_map
                 and not any(hb < m_end_b - 1e-6 and tb >= m_end_b - 1e-6 for hb, tb, _ in hold_spans)
@@ -1555,10 +1568,80 @@ class CoopX2Builder:
                     p2_map.setdefault(close_beat, {})[p2_ln] = "3"
 
         cls._smooth_stamina_boundaries(p1_map, p2_map)
+        overhang_fixes = cls._enforce_shoe_overhang_safety(p1_map, p2_map)
         if log_fn and ai_interlock_count > 0:
             log_fn(f"[CO-OP x2] Generated {ai_interlock_count} dual-active 10-panel interlock measures.")
+        if log_fn and overhang_fixes > 0:
+            log_fn(f"[CO-OP x2] Shoe-overhang guard relocated {overhang_fixes} adjacent-center step(s).")
 
         return p1_map, p2_map
+
+    @classmethod
+    def _enforce_shoe_overhang_safety(
+        cls,
+        p1_map: Dict[float, Dict[int, str]],
+        p2_map: Dict[float, Dict[int, str]],
+    ) -> int:
+        """
+        Keep adjacent Center panels (P1_C=2, P2_C=7) clear whenever the partner stands sideways
+        on the outer wall ({0, 1} = P1_DL+P1_UL or {8, 9} = P2_UR+P2_DR) to prevent shoe collisions.
+        """
+        all_beats = sorted(set(p1_map.keys()) | set(p2_map.keys()))
+        active_p1: Set[int] = set()
+        active_p2: Set[int] = set()
+        fixes = 0
+
+        def _shift_center_tap(
+            partner_row: Dict[int, str],
+            partner_active: Set[int],
+            wall_lanes: Set[int],
+            center_ln: int,
+            fallbacks: Tuple[int, ...],
+        ) -> bool:
+            if partner_row.get(center_ln) != "1":
+                return False
+            occupied = set(partner_row.keys()) | partner_active | wall_lanes
+            for cand in fallbacks:
+                if cand not in occupied:
+                    del partner_row[center_ln]
+                    partner_row[cand] = "1"
+                    return True
+            return False
+
+        for b in all_beats:
+            r1 = p1_map.get(b, {})
+            r2 = p2_map.get(b, {})
+            for ln, ch in list(r1.items()):
+                if ch == "3":
+                    active_p1.discard(ln)
+            for ln, ch in list(r2.items()):
+                if ch == "3":
+                    active_p2.discard(ln)
+
+            p1_occ = {ln for ln, ch in r1.items() if ch in ("1", "2")} | active_p1
+            p2_occ = {ln for ln, ch in r2.items() if ch in ("1", "2")} | active_p2
+
+            if {0, 1}.issubset(p1_occ) and 2 in r2:
+                if _shift_center_tap(r2, active_p2, p1_occ, 2, (3, 4, 5, 6)):
+                    fixes += 1
+            if {8, 9}.issubset(p1_occ) and 7 in r2:
+                if _shift_center_tap(r2, active_p2, p1_occ, 7, (5, 6, 4, 3)):
+                    fixes += 1
+            if {0, 1}.issubset(p2_occ) and 2 in r1:
+                if _shift_center_tap(r1, active_p1, p2_occ, 2, (3, 4, 5, 6)):
+                    fixes += 1
+            if {8, 9}.issubset(p2_occ) and 7 in r1:
+                if _shift_center_tap(r1, active_p1, p2_occ, 7, (5, 6, 4, 3)):
+                    fixes += 1
+
+            for ln, ch in r1.items():
+                if ch == "2":
+                    active_p1.add(ln)
+            for ln, ch in r2.items():
+                if ch == "2":
+                    active_p2.add(ln)
+
+        return fixes
 
     @classmethod
     def validate_coop(

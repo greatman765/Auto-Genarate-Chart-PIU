@@ -73,6 +73,7 @@ class GenerationJobConfig:
     enable_speed_shift: bool = False
     andamiro_marathon: bool = False
     audio_listen_mode: str = "FAST"
+    music_follow: bool = False
 
 
 class PumpChartGenGUI:
@@ -93,7 +94,12 @@ class PumpChartGenGUI:
             "chk_auto_offset": "Auto Offset",
             "sec_chart": " 3. Gameplay Settings ",
             "lbl_mode": "Mode:",
-            "mode_values": ["Pump-Single (S8–S23)", "Co-op x2 (2 Players)"],
+            "mode_values": [
+                "Pump-Single (S8–S23)",
+                "Pump-HalfDouble (HD8–HD24)",
+                "Pump-Double (D10–D24)",
+                "Co-op x2 (2 Players)",
+            ],
             "lbl_genre": "Style:",
             "genre_values": [
                 "Auto (From Audio)",
@@ -110,6 +116,19 @@ class PumpChartGenGUI:
                 "S12 (Light Mid)", "S13 (Medium)", "S14 (Medium+)", "S15 (Advanced)",
                 "S16 (High)", "S17 (Intense)", "S18 (Hard)", "S19 (Very Hard)",
                 "S20 (Expert)", "S21 (Boss)", "S22 (Heavy Boss)", "S23 (Demon / Stamina)",
+            ],
+            "halfdouble_diffs": [
+                "HD8 (Chill)", "HD9 (Easy)", "HD10 (Light Mid)", "HD11 (Mid)",
+                "HD12 (Medium)", "HD13 (Medium+)", "HD14 (Advanced)", "HD15 (High)",
+                "HD16 (Intense)", "HD17 (Hard)", "HD18 (Very Hard)", "HD19 (Expert)",
+                "HD20 (Boss)", "HD21 (Heavy Boss)", "HD22 (Demon)", "HD23 (Super Demon)",
+                "HD24 (Overlord)",
+            ],
+            "double_diffs": [
+                "D10 (Easy)", "D11 (Light Mid)", "D12 (Mid)", "D13 (Medium)",
+                "D14 (Medium+)", "D15 (Advanced)", "D16 (High)", "D17 (Intense)",
+                "D18 (Hard)", "D19 (Very Hard)", "D20 (Expert)", "D21 (Boss)",
+                "D22 (Heavy Boss)", "D23 (Demon)", "D24 (Overlord)",
             ],
             "coop_diffs": [
                 "Tier 1 - Chill / Easy (~S9)",
@@ -133,6 +152,8 @@ class PumpChartGenGUI:
             "beat_sync_values": [
                 "Rhythm Beat (Default)",
                 "Andamiro Pattern",
+                "Hybrid (Rhythm + Andamiro)",
+                "Music Flow (Pitch & Melody)",
             ],
             "lbl_listen_mode": "Audio Listen:",
             "listen_mode_values": [
@@ -144,6 +165,15 @@ class PumpChartGenGUI:
             "btn_proc": "Processing ({s}s)...",
             "sec_log": " 4. Log ",
             "btn_preview": "TIMELINE PREVIEW",
+            "btn_merge": "MERGE CHARTS (.ssc)",
+            "merge_title": "Merge Tested Charts into 1 Song (.ssc)",
+            "merge_hint": "Select the tested charts you want to combine into ONE .ssc song (Split Timing auto-preserved):",
+            "merge_song_lbl": "Merged Song Name:",
+            "merge_btn_add": "Add .ssc...",
+            "merge_btn_refresh": "Refresh output/",
+            "merge_btn_run": "MERGE SELECTED",
+            "merge_err_min": "Please select at least 2 charts (or 1 pack + 1 chart) to merge.",
+            "merge_ok_title": "Merge Complete",
             "msg_notice": "Notice",
             "msg_no_preview": "No Preview file yet.",
             "msg_err_title": "Error",
@@ -166,7 +196,12 @@ class PumpChartGenGUI:
             "chk_auto_offset": "Tự động Offset",
             "sec_chart": " 3. Thiết Lập Lối Chơi ",
             "lbl_mode": "Chế Độ:",
-            "mode_values": ["Pump-Single (S8–S23)", "Co-op x2 (2 Players)"],
+            "mode_values": [
+                "Pump-Single (S8–S23)",
+                "Pump-HalfDouble (HD8–HD24)",
+                "Pump-Double (D10–D24)",
+                "Co-op x2 (2 Players)",
+            ],
             "lbl_genre": "Phong Cách:",
             "genre_values": [
                 "Tự Động (Theo Audio)",
@@ -183,6 +218,19 @@ class PumpChartGenGUI:
                 "S12 (Vừa Nhẹ)", "S13 (Vừa)", "S14 (Khá Nhẹ)", "S15 (Khá)",
                 "S16 (Khá Mạnh)", "S17 (Căng)", "S18 (Khó)", "S19 (Rất Khó)",
                 "S20 (Chuyên Gia)", "S21 (Boss)", "S22 (Boss Nặng)", "S23 (Quỷ / Stamina)",
+            ],
+            "halfdouble_diffs": [
+                "HD8 (Chill)", "HD9 (Dễ)", "HD10 (Vừa Nhẹ)", "HD11 (Vừa)",
+                "HD12 (Khá Nhẹ)", "HD13 (Khá)", "HD14 (Khá Mạnh)", "HD15 (Căng)",
+                "HD16 (Khó)", "HD17 (Rất Khó)", "HD18 (Chuyên Gia)", "HD19 (Boss)",
+                "HD20 (Boss Nặng)", "HD21 (Siêu Boss)", "HD22 (Quỷ)", "HD23 (Quỷ Vương)",
+                "HD24 (Cực Khó)",
+            ],
+            "double_diffs": [
+                "D10 (Dễ)", "D11 (Vừa Nhẹ)", "D12 (Vừa)", "D13 (Khá Nhẹ)",
+                "D14 (Khá)", "D15 (Khá Mạnh)", "D16 (Căng)", "D17 (Khó)",
+                "D18 (Rất Khó)", "D19 (Chuyên Gia)", "D20 (Boss)", "D21 (Boss Nặng)",
+                "D22 (Siêu Boss)", "D23 (Quỷ)", "D24 (Cực Khó)",
             ],
             "coop_diffs": [
                 "Cấp 1 - Chill / Dễ (~S9)",
@@ -206,6 +254,8 @@ class PumpChartGenGUI:
             "beat_sync_values": [
                 "Rhythm Beat (Mặc định)",
                 "Mẫu Andamiro",
+                "Lai Hybrid (Nhịp + Andamiro)",
+                "Music Flow (Bám Giai Điệu)",
             ],
             "lbl_listen_mode": "Nghe Nhạc:",
             "listen_mode_values": [
@@ -217,6 +267,15 @@ class PumpChartGenGUI:
             "btn_proc": "Đang xử lý ({s}s)...",
             "sec_log": " 4. Nhật Ký ",
             "btn_preview": "TIMELINE PREVIEW",
+            "btn_merge": "GỘP CHART (.ssc)",
+            "merge_title": "Gộp Nhiều Chart Đã Test Thành 1 Bài (.ssc)",
+            "merge_hint": "Tick chọn các chart bạn đã test ưng ý để gộp chung vào 1 file .ssc (tự giữ Split Timing riêng từng chart):",
+            "merge_song_lbl": "Tên Bài Sau Khi Gộp:",
+            "merge_btn_add": "Thêm file .ssc...",
+            "merge_btn_refresh": "Quét lại output/",
+            "merge_btn_run": "GỘP CÁC CHART ĐÃ CHỌN",
+            "merge_err_min": "Vui lòng chọn ít nhất 2 file .ssc để gộp.",
+            "merge_ok_title": "Gộp Thành Công",
             "msg_notice": "Thông báo",
             "msg_no_preview": "Chưa có file Preview.",
             "msg_err_title": "Lỗi",
@@ -330,8 +389,6 @@ class PumpChartGenGUI:
         self.cb_auto_bpm.pack(side="left", padx=4)
 
         self.chk_multi_bpm = tk.BooleanVar(value=False)
-        self.cb_multi_bpm = ttk.Checkbutton(r_t, text=self._t("chk_multi_bpm"), variable=self.chk_multi_bpm)
-        self.cb_multi_bpm.pack(side="left", padx=3)
 
         self.lbl_offset = ttk.Label(r_t, text=self._t("lbl_offset"))
         self.lbl_offset.pack(side="left", padx=(8, 0))
@@ -433,12 +490,6 @@ class PumpChartGenGUI:
         self.cb_beat_pulse.pack(side="left", padx=(14, 4))
 
         self.chk_speed_shift = tk.BooleanVar(value=False)
-        self.cb_speed_shift = ttk.Checkbutton(
-            r_cfg3,
-            text=self._t("chk_speed_shift"),
-            variable=self.chk_speed_shift,
-        )
-        self.cb_speed_shift.pack(side="left", padx=(10, 4))
 
         self.chk_marathon = tk.BooleanVar(value=False)
         self.cb_marathon = ttk.Checkbutton(
@@ -506,12 +557,22 @@ class PumpChartGenGUI:
         scroll_log.pack(side="right", fill="y")
         self.txt_log.pack(side="left", fill="both", expand=True)
 
+        f_bottom = ttk.Frame(self.f_log)
+        f_bottom.pack(fill="x", padx=5, pady=4)
         self.btn_preview = tk.Button(
-            self.f_log, text=self._t("btn_preview"),
+            f_bottom, text=self._t("btn_preview"),
             bg="#28A745", fg="white", font=("Segoe UI", 10, "bold"),
             command=self.open_timeline_preview, state="disabled"
         )
-        self.btn_preview.pack(fill="x", padx=5, pady=4, ipady=3)
+        self.btn_preview.pack(side="left", fill="x", expand=True, ipady=3, padx=(0, 4))
+
+        self.btn_merge = tk.Button(
+            f_bottom, text=self._t("btn_merge"),
+            bg="#6F42C1", activebackground="#59339D", fg="white", activeforeground="white",
+            font=("Segoe UI", 10, "bold"), cursor="hand2",
+            command=self.open_merge_charts_dialog
+        )
+        self.btn_merge.pack(side="right", ipady=3, ipadx=10)
 
     def _on_language_changed(self, event=None):
         """Chuyển đổi tức thì ngôn ngữ giao diện (English / Tiếng Việt), giữ nguyên mọi lựa chọn hiện tại."""
@@ -531,7 +592,6 @@ class PumpChartGenGUI:
         self.f_timing.configure(text=self._t("sec_timing"))
         self.lbl_bpm.configure(text=self._t("lbl_bpm"))
         self.cb_auto_bpm.configure(text=self._t("chk_auto_bpm"))
-        self.cb_multi_bpm.configure(text=self._t("chk_multi_bpm"))
         self.lbl_offset.configure(text=self._t("lbl_offset"))
         self.cb_auto_offset.configure(text=self._t("chk_auto_offset"))
 
@@ -546,12 +606,19 @@ class PumpChartGenGUI:
         self.cmb_genre.configure(values=self._t("genre_values"))
         self.cmb_genre.current(min(genre_idx, len(self._t("genre_values")) - 1))
 
-        is_coop = (mode_idx == 1)
         diff_idx = max(0, self.cmb_diff.current())
-        if is_coop:
+        if mode_idx == 3:
             self._saved_coop_idx = diff_idx
             vals = self._t("coop_diffs")
             self.lbl_diff.configure(text=self._t("lbl_diff_coop"))
+        elif mode_idx == 2:
+            self._saved_double_idx = diff_idx
+            vals = self._t("double_diffs")
+            self.lbl_diff.configure(text=self._t("lbl_diff_single"))
+        elif mode_idx == 1:
+            self._saved_hd_idx = diff_idx
+            vals = self._t("halfdouble_diffs")
+            self.lbl_diff.configure(text=self._t("lbl_diff_single"))
         else:
             self._saved_single_idx = diff_idx
             vals = self._t("single_diffs")
@@ -569,7 +636,6 @@ class PumpChartGenGUI:
         self.cmb_gimmick.configure(values=self._t("gimmick_values"))
         self.cmb_gimmick.current(min(gim_idx, len(self._t("gimmick_values")) - 1))
         self.cb_beat_pulse.configure(text=self._t("chk_beat_pulse"))
-        self.cb_speed_shift.configure(text=self._t("chk_speed_shift"))
         self.cb_marathon.configure(text=self._t("chk_marathon"))
         self._on_beat_pulse_toggled()
 
@@ -588,6 +654,7 @@ class PumpChartGenGUI:
             self.btn_gen.configure(text=self._t("btn_gen"))
         self.f_log.configure(text=self._t("sec_log"))
         self.btn_preview.configure(text=self._t("btn_preview"))
+        self.btn_merge.configure(text=self._t("btn_merge"))
 
     def open_timeline_preview(self):
         if hasattr(self, "latest_preview_path") and os.path.exists(self.latest_preview_path):
@@ -607,6 +674,140 @@ class PumpChartGenGUI:
         else:
             messagebox.showinfo(self._t("msg_notice"), self._t("msg_no_preview"), parent=self.root)
 
+    def open_merge_charts_dialog(self):
+        """Open a checklist dialog to merge multiple tested .ssc charts into 1 multi-chart song."""
+        dlg = tk.Toplevel(self.root)
+        dlg.title(self._t("merge_title"))
+        dlg.geometry("640x430")
+        dlg.transient(self.root)
+        dlg.grab_set()
+
+        ttk.Label(dlg, text=self._t("merge_hint"), font=("Segoe UI", 9, "bold"), wraplength=610).pack(
+            anchor="w", padx=12, pady=(10, 6)
+        )
+
+        # Song output name row
+        f_name = ttk.Frame(dlg)
+        f_name.pack(fill="x", padx=12, pady=(0, 6))
+        ttk.Label(f_name, text=self._t("merge_song_lbl")).pack(side="left")
+        ent_name = ttk.Entry(f_name, width=40)
+        cur_t = self.txt_title.get().strip()
+        if cur_t:
+            ent_name.insert(0, cur_t)
+        ent_name.pack(side="left", padx=6, fill="x", expand=True)
+
+        # Scrollable checklist of .ssc charts found in output/ (+ manually added)
+        f_list_wrap = ttk.Frame(dlg)
+        f_list_wrap.pack(fill="both", expand=True, padx=12, pady=4)
+        canvas = tk.Canvas(f_list_wrap, borderwidth=1, relief="sunken", bg="white")
+        sb = ttk.Scrollbar(f_list_wrap, orient="vertical", command=canvas.yview)
+        inner = ttk.Frame(canvas)
+        inner.bind("<Configure>", lambda e: canvas.configure(scrollregion=canvas.bbox("all")))
+        canvas.create_window((0, 0), window=inner, anchor="nw")
+        canvas.configure(yscrollcommand=sb.set)
+        canvas.pack(side="left", fill="both", expand=True)
+        sb.pack(side="right", fill="y")
+
+        items_state: List[Tuple[tk.BooleanVar, str, str]] = []  # (var, ssc_path, title)
+        extra_paths: List[str] = []
+
+        def _scan_and_render():
+            for w in inner.winfo_children():
+                w.destroy()
+            prev_checked = {p for v, p, _ in items_state if v.get()}
+            items_state.clear()
+
+            found_sscs: List[str] = []
+            out_dir_root = app_path("output")
+            if os.path.isdir(out_dir_root):
+                for entry in sorted(os.listdir(out_dir_root)):
+                    sub = os.path.join(out_dir_root, entry)
+                    if not os.path.isdir(sub):
+                        continue
+                    for fn in sorted(os.listdir(sub)):
+                        if fn.lower().endswith(".ssc"):
+                            found_sscs.append(os.path.join(sub, fn))
+            for ep in extra_paths:
+                if os.path.isfile(ep) and os.path.abspath(ep) not in {os.path.abspath(x) for x in found_sscs}:
+                    found_sscs.append(ep)
+
+            for sp in found_sscs:
+                try:
+                    s_tags, chs = SSCWriter.parse_ssc_charts(sp)
+                    s_title = s_tags.get("TITLE", os.path.basename(os.path.dirname(sp)))
+                    badges = []
+                    for c in chs:
+                        st_c = c["stepstype"]
+                        pf = "CO-OP" if "double-p" in st_c else ("HD" if "halfdouble" in st_c else ("D" if "double" in st_c else "S"))
+                        badges.append(f"{pf}{c['meter']}" if pf != "CO-OP" else "CO-OP x2")
+                    badge_str = ", ".join(badges) if badges else "?"
+                except Exception:
+                    s_title = os.path.basename(os.path.dirname(sp))
+                    badge_str = "?"
+
+                folder_lbl = os.path.basename(os.path.dirname(sp))
+                v = tk.BooleanVar(value=(sp in prev_checked))
+                cb_txt = f"[{badge_str}]  {folder_lbl}   ({s_title})"
+                cb = ttk.Checkbutton(inner, text=cb_txt, variable=v)
+                cb.pack(anchor="w", padx=6, pady=2)
+                items_state.append((v, sp, s_title))
+
+        def _add_external_ssc():
+            picked = filedialog.askopenfilenames(
+                parent=dlg,
+                title=self._t("merge_btn_add"),
+                initialdir=app_path("output") if os.path.isdir(app_path("output")) else os.getcwd(),
+                filetypes=[("StepMania / PumpSanity SSC", "*.ssc"), ("All Files", "*.*")],
+            )
+            if picked:
+                for p_add in picked:
+                    extra_paths.append(p_add)
+                _scan_and_render()
+                for v, sp, _ in items_state:
+                    if os.path.abspath(sp) in {os.path.abspath(x) for x in picked}:
+                        v.set(True)
+
+        def _do_merge():
+            sel = [(sp, st) for v, sp, st in items_state if v.get()]
+            if len(sel) < 2:
+                messagebox.showwarning(self._t("msg_notice"), self._t("merge_err_min"), parent=dlg)
+                return
+            sel_paths = [sp for sp, _ in sel]
+            target_title = ent_name.get().strip() or sel[0][1]
+            clean_t = SSCWriter.ascii_filename(target_title, fallback="Merged_PIU_Song")
+            out_pack_dir = app_path("output", f"{clean_t}_PACK")
+            try:
+                out_ssc, merged_chs = SSCWriter.merge_ssc_files(sel_paths, out_pack_dir, song_title=target_title)
+                summary = ", ".join(
+                    ("CO-OP x2" if "double-p" in c["stepstype"] else f"{'HD' if 'halfdouble' in c['stepstype'] else ('D' if 'double' in c['stepstype'] else 'S')}{c['meter']}")
+                    for c in merged_chs
+                )
+                self.msg_queue.put(("log", f"[MERGE PACK] Merged {len(merged_chs)} charts ({summary}) -> {out_pack_dir}"))
+                dlg.destroy()
+                messagebox.showinfo(
+                    self._t("merge_ok_title"),
+                    f"{len(merged_chs)} charts: {summary}\n\n{out_ssc}",
+                    parent=self.root,
+                )
+                try:
+                    os.startfile(out_pack_dir)
+                except Exception:
+                    pass
+            except Exception as err:
+                messagebox.showerror(self._t("msg_err_title"), str(err), parent=dlg)
+
+        _scan_and_render()
+
+        f_btns = ttk.Frame(dlg)
+        f_btns.pack(fill="x", padx=12, pady=(6, 10))
+        ttk.Button(f_btns, text=self._t("merge_btn_add"), command=_add_external_ssc).pack(side="left", padx=(0, 6))
+        ttk.Button(f_btns, text=self._t("merge_btn_refresh"), command=_scan_and_render).pack(side="left")
+        tk.Button(
+            f_btns, text=self._t("merge_btn_run"),
+            bg="#6F42C1", activebackground="#59339D", fg="white", activeforeground="white",
+            font=("Segoe UI", 9, "bold"), cursor="hand2", command=_do_merge,
+        ).pack(side="right", ipadx=12, ipady=3)
+
     def _on_beat_pulse_toggled(self) -> None:
         """Khi tích Beat Pulse -> khóa dropdown Gimmick để rõ ràng đang dùng thuần giật nhạc theo Bass; bỏ tích -> dùng lại Gimmick thường."""
         try:
@@ -615,10 +816,10 @@ class PumpChartGenGUI:
             pass
 
     def _on_beat_sync_changed(self, event=None) -> None:
-        """Enable Marathon checkbox in Pump-Single mode for both DDC Neural Beat-Sync and Andamiro Pattern."""
+        """Enable Marathon checkbox for Single, Half-Double, and Double modes (disabled on Co-op x2)."""
         try:
-            is_single = (self.cmb_mode.current() == 0)
-            if is_single:
+            is_coop = (self.cmb_mode.current() == 3)
+            if not is_coop:
                 self.cb_marathon.configure(state="normal")
             else:
                 self.chk_marathon.set(False)
@@ -664,24 +865,37 @@ class PumpChartGenGUI:
         self._refresh_provider_ui()
 
     def _on_mode_changed(self, event=None):
-        """Chuyển đổi danh sách Độ Khó tương ứng giữa Pump-Single (S8–S23) và Co-op x2 (5 cấp từ Chill đến Boss)."""
-        is_coop = (self.cmb_mode.current() == 1)
+        """Switch difficulty list between Single (S8-S23), Half-Double (HD8-HD20), Double (D10-D24), and Co-op x2."""
+        mode_idx = self.cmb_mode.current()
         cur_idx = self.cmb_diff.current()
         cur_vals = list(self.cmb_diff.cget("values") or [])
-        if is_coop:
-            if len(cur_vals) == 16 and 0 <= cur_idx < 16:
-                self._saved_single_idx = cur_idx
-            coop_vals = self._t("coop_diffs")
-            self.cmb_diff.configure(values=coop_vals, state="readonly")
-            self.cmb_diff.current(min(getattr(self, "_saved_coop_idx", 2), len(coop_vals) - 1))
+        if len(cur_vals) == 16 and 0 <= cur_idx < 16:
+            self._saved_single_idx = cur_idx
+        elif len(cur_vals) == 17 and 0 <= cur_idx < 17:
+            self._saved_hd_idx = cur_idx
+        elif len(cur_vals) == 15 and 0 <= cur_idx < 15:
+            self._saved_double_idx = cur_idx
+        elif len(cur_vals) == 5 and 0 <= cur_idx < 5:
+            self._saved_coop_idx = cur_idx
+
+        if mode_idx == 3:
+            vals = self._t("coop_diffs")
+            saved_i = getattr(self, "_saved_coop_idx", 2)
             self.lbl_diff.configure(text=self._t("lbl_diff_coop"), foreground="")
-        else:
-            if len(cur_vals) == 5 and 0 <= cur_idx < 5:
-                self._saved_coop_idx = cur_idx
-            single_vals = self._t("single_diffs")
-            self.cmb_diff.configure(values=single_vals, state="readonly")
-            self.cmb_diff.current(min(getattr(self, "_saved_single_idx", 8), len(single_vals) - 1))
+        elif mode_idx == 2:
+            vals = self._t("double_diffs")
+            saved_i = getattr(self, "_saved_double_idx", 6)
             self.lbl_diff.configure(text=self._t("lbl_diff_single"), foreground="")
+        elif mode_idx == 1:
+            vals = self._t("halfdouble_diffs")
+            saved_i = getattr(self, "_saved_hd_idx", 6)
+            self.lbl_diff.configure(text=self._t("lbl_diff_single"), foreground="")
+        else:
+            vals = self._t("single_diffs")
+            saved_i = getattr(self, "_saved_single_idx", 8)
+            self.lbl_diff.configure(text=self._t("lbl_diff_single"), foreground="")
+        self.cmb_diff.configure(values=vals, state="readonly")
+        self.cmb_diff.current(min(saved_i, len(vals) - 1))
         self._on_beat_sync_changed()
 
     def _save_ai_key(self):
@@ -878,12 +1092,17 @@ class PumpChartGenGUI:
         genre_idx = self.cmb_genre.current()
         genre_val = ("AUTO", "CHILL_SOFT", "KPOP_VOCAL", "EXPLOSIVE_EDM")[genre_idx if 0 <= genre_idx < 4 else 0]
 
-        chart_mode = "coop_x2" if self.cmb_mode.current() == 1 else "single"
+        mode_idx_sel = self.cmb_mode.current()
+        chart_mode = ("single", "halfdouble", "double", "coop_x2")[mode_idx_sel if 0 <= mode_idx_sel < 4 else 0]
         diff_idx = self.cmb_diff.current()
         coop_tier_val = "AUTO"
         if chart_mode == "coop_x2":
             coop_map = (("S9", "CHILL"), ("S12", "CASUAL"), ("S14", "STANDARD"), ("S16", "HARD"), ("S18", "BOSS"))
             diff_val, coop_tier_val = coop_map[diff_idx if 0 <= diff_idx < len(coop_map) else 2]
+        elif chart_mode == "halfdouble":
+            diff_val = f"HD{8 + (diff_idx if 0 <= diff_idx < 17 else 6)}"
+        elif chart_mode == "double":
+            diff_val = f"D{10 + (diff_idx if 0 <= diff_idx < 15 else 6)}"
         else:
             diff_val = f"S{8 + (diff_idx if 0 <= diff_idx < 16 else 8)}"
 
@@ -895,7 +1114,8 @@ class PumpChartGenGUI:
             gimmick_level, use_gimmicks_flag = gimmick_map[gim_idx if 0 <= gim_idx < len(gimmick_map) else 2]
 
         sync_idx = self.cmb_beat_sync.current()
-        beat_sync_mode = "DDC" if sync_idx == 0 else "ANDAMIRO"
+        music_follow_sel = (sync_idx == 3)
+        beat_sync_mode = ("DDC", "ANDAMIRO", "HYBRID", "DDC")[sync_idx if 0 <= sync_idx < 4 else 0]
         listen_idx = self.cmb_listen_mode.current()
         audio_listen_mode = "DEEP_STEM" if listen_idx == 1 else "FAST"
 
@@ -947,8 +1167,9 @@ class PumpChartGenGUI:
             skill_focus=skill_focus_val,
             detect_multi_bpm=self.chk_multi_bpm.get(),
             enable_speed_shift=self.chk_speed_shift.get(),
-            andamiro_marathon=(chart_mode == "single" and self.chk_marathon.get()),
+            andamiro_marathon=(chart_mode in ("single", "double", "halfdouble") and self.chk_marathon.get()),
             audio_listen_mode=audio_listen_mode,
+            music_follow=music_follow_sel,
         )
 
         self._gen_start_time = time.time()
@@ -1061,14 +1282,16 @@ class PumpChartGenGUI:
             self.msg_queue.put(("set_timing", (final_bpm, final_offset)))
 
             chart_mode = str(getattr(config, "chart_mode", "single") or "single").lower().strip()
-            selected_meter = int(str(config.difficulty).split()[0].upper().replace("S", ""))
+            diff_token = str(config.difficulty).split()[0].upper()
+            export_meter = int("".join(ch for ch in diff_token if ch.isdigit()) or "15")
+            selected_meter = min(23, max(8, export_meter))
 
             # Tự động nhân đôi BPM lưới cho các bài nền chậm (< 115 BPM ở S20, < 125 BPM ở S21-S23)
             # để lưới 1/16 đạt đủ lực NPS chuẩn Boss (giữ nguyên đồng bộ 0ms & giữ nguyên thời lượng Intro tính bằng giây!).
             base_bpm_for_genre = float(final_bpm)
             effective_intro_cfg = float(config.intro_skip_beats)
             half_bpm_thresh = 125.0 if selected_meter >= 21 else (115.0 if selected_meter >= 20 else 0.0)
-            if chart_mode == "single" and half_bpm_thresh > 0.0 and 65.0 <= base_bpm_for_genre < half_bpm_thresh:
+            if chart_mode in ("single", "double", "halfdouble") and half_bpm_thresh > 0.0 and 65.0 <= base_bpm_for_genre < half_bpm_thresh:
                 bpms_to_use = [(float(b_k) * 2.0, round(float(b_v) * 2.0, 3)) for b_k, b_v in bpms_to_use]
                 final_bpm = float(bpms_to_use[0][1])
                 effective_intro_cfg = float(config.intro_skip_beats) * 2.0
@@ -1127,6 +1350,27 @@ class PumpChartGenGUI:
             for m in range(1, total_measures - 1):
                 if raw_drives[m - 1] < 0.58 and raw_drives[m + 1] < 0.58 and raw_drives[m] < 0.82:
                     measure_drives[m] = min(raw_drives[m], 0.55)
+
+            # Music Follow mode: start placing notes as soon as mid-level music rises above quiet background floor
+            music_follow_on = bool(getattr(config, "music_follow", False))
+            if music_follow_on and total_measures >= 4:
+                nz_rms = [r for r in measure_rms if r >= 0.08]
+                rms_p75_mf = float(np.percentile(nz_rms, 75)) if nz_rms else 0.50
+                bg_floor_mf = float(min(measure_rms[:min(4, total_measures)]))
+                mid_thresh_mf = max(0.24, bg_floor_mf + 0.10, 0.36 * rms_p75_mf)
+                max_scan_m = min(total_measures - 2, max(2, int(effective_intro_beats // 4.0)))
+                for m_mf in range(1, max_scan_m):
+                    if measure_rms[m_mf] >= mid_thresh_mf or (measure_drives[m_mf] >= 0.42 and measure_rms[m_mf] >= 0.22):
+                        mf_beat = float(m_mf * 4.0)
+                        if mf_beat < effective_intro_beats:
+                            effective_intro_beats = mf_beat
+                            t_mf = timing_map.beat_to_time(effective_intro_beats)
+                            self.msg_queue.put((
+                                "log",
+                                f"[MUSIC FOLLOW] Mid-level music detected at M{m_mf:02d} "
+                                f"(Beat {effective_intro_beats:.0f}, {t_mf:.1f}s) -> starting notes right on entry + strict audio & melody follow."
+                            ))
+                        break
 
             # Tự động nhận diện cấu trúc Điệp khúc / Câu nhạc lặp giai điệu bằng Self-Similarity Matrix (Chroma 12 bán âm)
             phrase_sim_map = AudioAnalyzer.detect_phrase_similarity_map(
@@ -1380,8 +1624,10 @@ class PumpChartGenGUI:
                     f"[ML-STREAM] hints={len(ml_stream_hints)} rows={0 if ml_grid_probs is None else len(ml_grid_probs)}"
                 ))
 
-            # Xác định sớm chế độ Beat Sync & Drop Skills để tách sạch pipeline DDC vs Andamiro (tránh bộ lọc neural DDC đè nát bài Andamiro!)
-            want_ddc = (str(getattr(config, "beat_sync_mode", "ANDAMIRO") or "ANDAMIRO").upper().strip() == "DDC")
+            # Xác định sớm chế độ Beat Sync & Drop Skills để tách sạch pipeline DDC vs Andamiro vs Hybrid
+            bs_mode_norm = str(getattr(config, "beat_sync_mode", "ANDAMIRO") or "ANDAMIRO").upper().strip()
+            want_ddc = (bs_mode_norm == "DDC")
+            want_hybrid = (bs_mode_norm == "HYBRID")
             sf_profile = SkillFocus.build_combo_profile(getattr(config, "skill_focus", "MIX"))
             skill_focus_key = sf_profile["key"]
             active_drop_skills = tuple(sf_profile["skills"])
@@ -1626,7 +1872,7 @@ class PumpChartGenGUI:
                     pass
             elif selected_meter >= 18:
                 avg_bpm_cap = float(final_bpm) if (final_bpm and final_bpm > 0) else 160.0
-                marathon_any_cfg = (chart_mode == "single") and bool(getattr(config, "andamiro_marathon", False))
+                marathon_any_cfg = (chart_mode in ("single", "double", "halfdouble")) and bool(getattr(config, "andamiro_marathon", False))
                 if marathon_any_cfg:
                     if selected_meter >= 21:
                         max_16th_run_cap = 9999 if avg_bpm_cap < 190.0 else 128
@@ -1733,7 +1979,8 @@ class PumpChartGenGUI:
                         measure_musical_ctx=measure_musical_ctx,
                         brain_grid_probs=ml_grid_probs,
                         audio_listen_mode=eff_listen_mode,
-                        marathon_mode=(chart_mode == "single" and bool(getattr(config, "andamiro_marathon", False))),
+                        marathon_mode=(chart_mode in ("single", "double", "halfdouble") and bool(getattr(config, "andamiro_marathon", False))),
+                        music_follow=music_follow_on,
                         log_fn=lambda s: self.msg_queue.put(("log", s)),
                         progress_cb=lambda p: self.msg_queue.put(("progress", p)),
                     )
@@ -1758,7 +2005,7 @@ class PumpChartGenGUI:
             # - Đoạn Drop / Cao trào: dập thẳng khuôn mẫu Andamiro arcade (khi tích Marathon: chạy stream liên hoàn trên toàn bộ đoạn sôi động!)
             andamiro_marathon_on = (
                 (not ddc_used)
-                and (chart_mode == "single")
+                and (chart_mode in ("single", "double", "halfdouble"))
                 and bool(getattr(config, "andamiro_marathon", False))
             )
             hybrid_spans: Dict[int, Tuple[int, List[Tuple[float, str]]]] = {}
@@ -1773,6 +2020,10 @@ class PumpChartGenGUI:
                     r_c = measure_roles[m_c]
                     d_c = measure_drives[m_c]
                     if r_c in ("BREAKDOWN", "COOLDOWN", "ENDING"):
+                        calm_measures_set.add(m_c)
+                    elif want_hybrid and r_c in ("INTRO", "WARMUP", "REST"):
+                        calm_measures_set.add(m_c)
+                    elif want_hybrid and r_c == "RAMP" and d_c < 0.72:
                         calm_measures_set.add(m_c)
                     elif r_c == "WARMUP" and d_c < (0.60 if andamiro_marathon_on else 0.62):
                         calm_measures_set.add(m_c)
@@ -2680,7 +2931,7 @@ class PumpChartGenGUI:
             self.msg_queue.put(("log", "[4/5] Running ChartValidator (15 rules)..."))
             self.msg_queue.put(("progress", 86))
 
-            marathon_any_on = (chart_mode == "single") and bool(getattr(config, "andamiro_marathon", False))
+            marathon_any_on = (chart_mode in ("single", "double", "halfdouble")) and bool(getattr(config, "andamiro_marathon", False))
             is_valid, validation_errors, chart_stats = ChartValidator.validate_full_chart(
                 event_map, timing_map=timing_map, target_meter=selected_meter,
                 strict_smoothness=True, foot_trace=all_trace_events,
@@ -2731,7 +2982,50 @@ class PumpChartGenGUI:
             clean_title = SSCWriter.ascii_filename(config.title, fallback="PIU_Track")
 
             coop_stats: Optional[Dict[str, Any]] = None
-            if chart_mode == "coop_x2":
+            double_stats: Optional[Dict[str, Any]] = None
+            double_val_stats: Optional[Dict[str, Any]] = None
+            if chart_mode in ("double", "halfdouble"):
+                from src.double_builder import DoubleChartBuilder, HalfDoubleChartBuilder
+                builder_cls = HalfDoubleChartBuilder if chart_mode == "halfdouble" else DoubleChartBuilder
+                n_lanes_mp = 6 if chart_mode == "halfdouble" else 10
+                mode_log_lbl = "HALF-DOUBLE 6-PANEL" if chart_mode == "halfdouble" else "DOUBLE 10-PANEL"
+                self.msg_queue.put(("log", f"[{mode_log_lbl}] Choreographing {n_lanes_mp}-panel 1-player footwork..."))
+                mp_event_map, double_stats = builder_cls.build_from_single(
+                    single_event_map=event_map,
+                    timing_map=timing_map,
+                    total_measures=num_measures,
+                    selected_meter=export_meter,
+                    measure_roles=measure_roles,
+                    skill_focus=skill_focus_key,
+                    marathon_mode=marathon_any_on,
+                    audio_duration_sec=float(features.duration),
+                    music_follow=music_follow_on,
+                    measure_musical_ctx=measure_musical_ctx,
+                    log_fn=lambda s: self.msg_queue.put(("log", s)),
+                )
+                mp_ok, mp_errors, double_val_stats = builder_cls.validate_chart(
+                    event_map=mp_event_map,
+                    timing_map=timing_map,
+                    target_meter=export_meter,
+                )
+                self.msg_queue.put((
+                    "log",
+                    f"[{mode_log_lbl}] Validator: Smoothness={double_val_stats['smoothness']:.1f}/100 | "
+                    f"DS={double_val_stats['double_steps']} | Splits={double_val_stats['wide_splits']} | "
+                    f"MaxStride={double_val_stats['max_stride']:.2f} | MaxYaw={double_val_stats['max_yaw_deg']:.0f} deg"
+                ))
+                if not mp_ok:
+                    raise ChartValidationError(
+                        f"{mode_log_lbl} chart failed validation:\n" + "\n".join(mp_errors[:5])
+                    )
+                measures = SSCWriter.build_multipanel_measures(mp_event_map, num_measures * 16, n_lanes_mp)
+                sf_tag = str(sf_profile.get("folder_tag", ""))
+                suffix_tag = ("_DDC" if ddc_used else "") + sf_tag
+                prefix_lbl = "HD" if chart_mode == "halfdouble" else "D"
+                out_dir = app_path("output", f"{clean_title}_{prefix_lbl}{export_meter}{suffix_tag}")
+                chart_name = f"{clean_title}_{prefix_lbl}{export_meter}{suffix_tag}"
+                preview_filename = f"{clean_title}_{prefix_lbl}{export_meter}{suffix_tag}_preview.html"
+            elif chart_mode == "coop_x2":
                 self.msg_queue.put(("log", "[CO-OP x2] Choreographing 10-panel PumpSanity (Unison + Mirror + Side-Switch)..."))
                 p1_map, p2_map = CoopX2Builder.build_from_single(
                     single_event_map=event_map,
@@ -2792,9 +3086,7 @@ class PumpChartGenGUI:
                 chart_name = f"{clean_title}_COOP_X2{suffix_tag}"
                 preview_filename = f"{clean_title}_COOP_X2{suffix_tag}_preview.html"
             else:
-                char_grid = SSCWriter.build_char_grid(event_map, num_measures * 16)
-                flat_rows = ["".join(r) for r in char_grid]
-                measures = [flat_rows[i:i + 16] for i in range(0, len(flat_rows), 16)]
+                measures = SSCWriter.build_single_measures(event_map, num_measures)
                 sf_tag = str(sf_profile.get("folder_tag", ""))
                 suffix_tag = ("_DDC" if ddc_used else "") + sf_tag
                 out_dir = app_path("output", f"{clean_title}_S{selected_meter}{suffix_tag}")
@@ -2827,8 +3119,9 @@ class PumpChartGenGUI:
                 "bgchanges": "",
                 "sample_start": sample_start_sec,
                 "sample_length": 15.0,
-                "meter": selected_meter,
+                "meter": export_meter if chart_mode in ("double", "halfdouble") else selected_meter,
                 "chart_name": chart_name,
+                "labels": SSCWriter.build_section_labels(measure_roles),
             }
 
             # Lập kế hoạch Gimmick chuẩn Andamiro / PumpSanity 0.95.2 (Speed, Scroll, Freeze, Tickcount, Vanish, Appear, Fake, Attack)
@@ -2889,7 +3182,15 @@ class PumpChartGenGUI:
             else:
                 timing_map.raw_tags["SCROLLS"] = "0.000000=1.000000"
                 timing_map.raw_tags["SPEEDS"] = "0.000000=1.000000=0.000000=0"
-                timing_map.raw_tags["TICKCOUNTS"] = "0.000000=4"
+                off_ticks, _, _ = GimmickPlanner._build_balanced_tickcounts(
+                    measures=measures,
+                    measure_roles=measure_roles,
+                    slow_sections=None,
+                    target_meter=export_meter if chart_mode in ("double", "halfdouble") else selected_meter,
+                )
+                timing_map.raw_tags["TICKCOUNTS"] = ",\n     ".join(
+                    f"{b:.6f}={t_val}" for b, t_val in off_ticks
+                )
                 timing_map.raw_tags["STOPS"] = ""
                 timing_map.raw_tags["FAKES"] = ""
                 timing_map.raw_tags["ATTACKS"] = ""
@@ -2949,7 +3250,24 @@ class PumpChartGenGUI:
                     f"({ddc_stats.get('selected_ticks', 0)} beat ticks)."
                 )
 
-            if chart_mode == "coop_x2" and coop_stats is not None:
+            if chart_mode in ("double", "halfdouble") and double_stats is not None and double_val_stats is not None:
+                is_hd_pop = (chart_mode == "halfdouble")
+                lbl_pop = "Half-Double (6-Panel)" if is_hd_pop else "Double (10-Panel)"
+                tag_pop = f"HD{export_meter}" if is_hd_pop else f"D{export_meter}"
+                stype_pop = "pump-halfdouble" if is_hd_pop else "pump-double"
+                info_title = f"Success (PIU {lbl_pop})"
+                info_body = (
+                    f"Generated {tag_pop} {lbl_pop} chart successfully!\n"
+                    f"- Output folder (.ssc + audio): {out_dir}\n"
+                    f"- PumpSanity {stype_pop} format ({double_stats['playable_notes']} notes).\n"
+                    f"- Biomechanics: Smoothness {double_val_stats['smoothness']:.1f}/100 | "
+                    f"Splits: {double_val_stats['wide_splits']} | Max Yaw: {double_val_stats['max_yaw_deg']:.0f} deg.\n"
+                    f"- Holds: {double_stats['holds']} | Jumps: {double_stats['jumps']} | "
+                    f"Brackets: {double_stats['brackets']} | Triples: {double_stats['triples']}."
+                    f"{ddc_info_str}"
+                    f"{gimmick_info_str}"
+                )
+            elif chart_mode == "coop_x2" and coop_stats is not None:
                 info_title = "Success (PIU Co-op x2 - PumpSanity)"
                 info_body = (
                     f"Generated Co-op x2 chart (base S{selected_meter}) successfully!\n"

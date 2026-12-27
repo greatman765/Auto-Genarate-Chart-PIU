@@ -190,8 +190,69 @@ class GimmickPlanner:
         return slow_sections
 
     @classmethod
+    def _build_balanced_tickcounts(
+        cls,
+        measures: Optional[List[List[str]]],
+        measure_roles: Optional[List[str]],
+        slow_sections: Optional[List[Tuple[int, int, float, float]]],
+        target_meter: int,
+    ) -> Tuple[List[Tuple[float, int]], int, int]:
+        """
+        Build balanced PIU Phoenix #TICKCOUNTS:
+        - Normal active gameplay holds & intro/walk holds (INTRO / WARMUP / RAMP / PRE_DROP / CLIMAX):
+          low base tick rate (1 tick/beat on >=18 boss/expert, 2 ticks/beat on <18)
+          so holds do NOT inflate combo or over-heal HP.
+        - Genuine single long holds (>= 2.5 beats) inside BREAKDOWN / REST / COOLDOWN / ENDING:
+          gently boosted to 4-6 ticks/beat (moderate arcade feel), then immediately reset
+          back to base_tick after the hold ends.
+        """
+        base_tick = 1 if int(target_meter or 16) >= 18 else 2
+        tick_map: Dict[float, int] = {0.0: base_tick}
+
+        rest_roles = {"BREAKDOWN", "REST", "COOLDOWN", "ENDING"}
+        active_or_intro_roles = {"INTRO", "WARMUP", "RAMP", "PRE_DROP", "CLIMAX"}
+        slow_bars: set = set()
+        for s_m, e_m, _, _ in (slow_sections or []):
+            for bm in range(int(s_m), int(e_m) + 1):
+                # Never treat early Intro/Warmup slow sections as rest-hold combo boosters
+                if bm >= 6:
+                    slow_bars.add(bm)
+
+        def _is_rest_hold(hb: float, tb: float) -> bool:
+            m_s = int(hb // 4.0)
+            m_e = int(max(hb, tb - 0.01) // 4.0)
+            for bm in range(m_s, m_e + 1):
+                if measure_roles and 0 <= bm < len(measure_roles):
+                    r_lbl = str(measure_roles[bm]).upper()
+                    if r_lbl in rest_roles:
+                        return True
+                    if r_lbl in active_or_intro_roles:
+                        continue
+                if bm in slow_bars:
+                    return True
+            return False
+
+        long_holds = cls._find_long_holds_from_measures(measures)
+        boosted_rest_holds = 0
+        for hb, tb in long_holds:
+            if not _is_rest_hold(hb, tb):
+                continue
+            dur = tb - hb
+            ticks = 6 if dur >= 3.5 else 4
+            tick_map[round(hb, 4)] = ticks
+            tick_map[round(tb + 0.0625, 4)] = base_tick
+            boosted_rest_holds += 1
+
+        sorted_ticks = sorted(tick_map.items(), key=lambda x: x[0])
+        compact_ticks: List[Tuple[float, int]] = []
+        for b, t_val in sorted_ticks:
+            if not compact_ticks or compact_ticks[-1][1] != t_val:
+                compact_ticks.append((b, t_val))
+        return compact_ticks, base_tick, boosted_rest_holds
+
+    @classmethod
     def _find_long_holds_from_measures(cls, measures: Optional[List[List[str]]]) -> List[Tuple[float, float]]:
-        """Quét tất cả các đoạn Hold dài >= 2.0 beat trong chart (cả Single lẫn Co-op) để kích #TICKCOUNTS."""
+        """Scan genuine single long holds (>= 2.5 beats) without merging short walking-hold chains."""
         if not measures:
             return []
         open_holds: Dict[int, float] = {}
@@ -207,16 +268,16 @@ class GimmickPlanner:
                         open_holds[ln] = beat
                     elif nt == "3" and ln in open_holds:
                         hb = open_holds.pop(ln)
-                        if beat - hb >= 1.5 - 1e-4:
+                        if beat - hb >= 2.5 - 1e-4:
                             spans.append((hb, beat))
-        # Gộp các span chồng lấn
         if not spans:
             return []
         spans.sort()
+        # Only merge truly simultaneous overlapping long holds (e.g. Double Hold), never sequential walk holds
         merged: List[Tuple[float, float]] = [spans[0]]
         for s, e in spans[1:]:
             ps, pe = merged[-1]
-            if s <= pe + 0.25:
+            if s < pe - 0.25:
                 merged[-1] = (ps, max(pe, e))
             else:
                 merged.append((s, e))
@@ -590,7 +651,16 @@ class GimmickPlanner:
         if (lv == "OFF" and not enable_speed_shift) or total_measures < 4:
             timing_map.raw_tags["SCROLLS"] = "0.000000=1.000000"
             timing_map.raw_tags["SPEEDS"] = "0.000000=1.000000=0.000000=0"
-            timing_map.raw_tags["TICKCOUNTS"] = "0.000000=4"
+            compact_ticks, _, _ = cls._build_balanced_tickcounts(
+                measures=measures,
+                measure_roles=measure_roles,
+                slow_sections=None,
+                target_meter=target_meter,
+            )
+            result.tickcounts_entries = compact_ticks
+            timing_map.raw_tags["TICKCOUNTS"] = ",\n     ".join(
+                f"{b:.6f}={t_val}" for b, t_val in compact_ticks
+            )
             return result
 
         drives_dict = _normalize_measure_data(measure_drives)
@@ -599,7 +669,7 @@ class GimmickPlanner:
 
         scroll_map: Dict[float, float] = {0.0: 1.00}
         speed_map: Dict[float, Tuple[float, float, int]] = {0.0: (1.00, 0.0, 0)}
-        tick_map: Dict[float, int] = {0.0: 4}
+        tick_map: Dict[float, int] = {0.0: (1 if int(target_meter or 16) >= 18 else 2)}
 
         drop_measures = cls.identify_drop_measures(
             total_measures, drives_dict, directives, measure_roles=measure_roles
@@ -633,8 +703,16 @@ class GimmickPlanner:
             timing_map.raw_tags["SPEEDS"] = ",\n     ".join(
                 f"{b:.6f}={sp:.6f}={dl:.6f}={u}" for b, (sp, dl, u) in sorted_speeds
             )
-            result.tickcounts_entries = [(0.0, 4)]
-            timing_map.raw_tags["TICKCOUNTS"] = "0.000000=4"
+            compact_ticks, _, _ = cls._build_balanced_tickcounts(
+                measures=measures,
+                measure_roles=measure_roles,
+                slow_sections=slow_sections_all,
+                target_meter=target_meter,
+            )
+            result.tickcounts_entries = compact_ticks
+            timing_map.raw_tags["TICKCOUNTS"] = ",\n     ".join(
+                f"{b:.6f}={t_val}" for b, t_val in compact_ticks
+            )
             return result
 
         # ==================================================================
@@ -727,30 +805,28 @@ class GimmickPlanner:
                 nonlocal tier1_cnt, tier2_cnt, tier3_cnt, last_thump_beat
                 if b_hit < 0.25 or b_hit + 0.25 >= max_song_beat:
                     return
+                # Keep max(#SCROLLS) == 1.000 and max(#SPEEDS) == 1.000 so PumpSanity Auto Velocity (AV)
+                # never shrinks the chart spacing: pull in right before impact, then snap cleanly to 1.000!
+                b_pre = round(max(0.0625, b_hit - (0.09375 if tight else 0.125)), 4)
                 b0 = round(b_hit, 4)
-                d_mid = 0.09375 if tight else 0.125
-                d_end = 0.1875 if tight else 0.25
-                b_mid = round(b_hit + d_mid, 4)
-                b_end = round(b_hit + d_end, 4)
+                b_end = round(b_hit + (0.125 if tight else 0.1875), 4)
                 if tier >= 3:
-                    scroll_map[b0] = round(1.0 + 0.62 * bpm_sc, 3)
-                    scroll_map[b_mid] = round(max(0.72, 1.0 - 0.25 * bpm_sc), 3)
-                    scroll_map[b_end] = 1.00
-                    speed_map[b0] = (round(1.0 + 0.36 * bpm_sc, 3), 0.0, 0)
-                    speed_map[round(b_hit + 0.0625, 4)] = (1.00, 0.16 if tight else 0.22, 0)
+                    scroll_map[b_pre] = round(max(0.64, 1.0 - 0.34 * bpm_sc), 3)
+                    scroll_map[b0] = 1.00
+                    speed_map[b_pre] = (round(max(0.76, 1.0 - 0.22 * bpm_sc), 3), 0.0, 0)
+                    speed_map[b0] = (1.00, 0.12 if tight else 0.16, 0)
                     tier3_cnt += 1
                 elif tier == 2:
-                    scroll_map[b0] = round(1.0 + 0.38 * bpm_sc, 3)
-                    scroll_map[b_mid] = round(max(0.82, 1.0 - 0.16 * bpm_sc), 3)
-                    scroll_map[b_end] = 1.00
-                    speed_map[b0] = (round(1.0 + 0.22 * bpm_sc, 3), 0.0, 0)
-                    speed_map[round(b_hit + 0.0625, 4)] = (1.00, 0.15 if tight else 0.18, 0)
+                    scroll_map[b_pre] = round(max(0.76, 1.0 - 0.22 * bpm_sc), 3)
+                    scroll_map[b0] = 1.00
+                    speed_map[b_pre] = (round(max(0.84, 1.0 - 0.14 * bpm_sc), 3), 0.0, 0)
+                    speed_map[b0] = (1.00, 0.10 if tight else 0.14, 0)
                     tier2_cnt += 1
                 else:
-                    scroll_map[b0] = round(1.0 + 0.22 * bpm_sc, 3)
-                    scroll_map[b_mid] = round(max(0.89, 1.0 - 0.10 * bpm_sc), 3)
-                    scroll_map[b_end] = 1.00
+                    scroll_map[b_pre] = round(max(0.86, 1.0 - 0.13 * bpm_sc), 3)
+                    scroll_map[b0] = 1.00
                     tier1_cnt += 1
+                scroll_map.setdefault(b_end, 1.00)
                 last_thump_beat = b_hit
 
             for m_i in range(2, total_measures - 2):
@@ -845,12 +921,17 @@ class GimmickPlanner:
                         elif drv_m >= 0.45 and punch >= p64 and is_quarter:
                             _apply_thump(b_cand, 1, bpm_sc, tight=tight_rec)
 
-            # Giữ #TICKCOUNTS 12-16 trên các cây Hold dài để nhảy combo sướng mắt
-            long_holds = cls._find_long_holds_from_measures(measures)
-            for hb, tb in long_holds:
-                dur = tb - hb
-                tick_map[round(hb, 4)] = 16 if dur >= 3.5 else 12
-                tick_map[round(tb + 0.0625, 4)] = 4
+            # Chỉ tăng #TICKCOUNTS (12-16) cho Long Hold ở đoạn nghỉ/Breakdown; hold thường giữ 1-2 tick/beat để không hồi máu quá nhiều
+            compact_ticks, base_t, boosted_rest = cls._build_balanced_tickcounts(
+                measures=measures,
+                measure_roles=measure_roles,
+                slow_sections=slow_sections_all,
+                target_meter=target_meter,
+            )
+            if boosted_rest > 0:
+                result.summary_messages.append(
+                    f"[TICKCOUNTS] Normal holds={base_t} tick/beat (balanced HP); boosted {boosted_rest} rest/breakdown long holds (4-6)."
+                )
 
             if enable_speed_shift:
                 n_sh, lo_bpm, hi_bpm = cls._apply_dynamic_speed_shifts(
@@ -892,11 +973,6 @@ class GimmickPlanner:
                 f"{b:.6f}={sp:.6f}={dl:.6f}={u}" for b, (sp, dl, u) in sorted_speeds_raw
             )
 
-            sorted_ticks = sorted(tick_map.items(), key=lambda x: x[0])
-            compact_ticks: List[Tuple[float, int]] = []
-            for b, t_val in sorted_ticks:
-                if not compact_ticks or compact_ticks[-1][1] != t_val:
-                    compact_ticks.append((b, t_val))
             result.tickcounts_entries = compact_ticks
             timing_map.raw_tags["TICKCOUNTS"] = ",\n     ".join(
                 f"{b:.6f}={t_val}" for b, t_val in compact_ticks
@@ -926,31 +1002,24 @@ class GimmickPlanner:
                 continue
             if kind == "JUMP_STRONG":
                 b_pre = round(max(0.0625, b_hit - 0.125), 4)
-                b_settle = round(b_hit + 0.25, 4)
-                # Luân phiên độ nảy nhẹ/rõ theo câu nhạc (tránh cảm giác máy móc bùm-bùm lặp hệt nhau)
+                # Pull-in then snap cleanly to 1.000 (never >1.000 so PumpSanity AV 650 stays full width!)
                 is_phrase_accent = (abs(b_hit % 16.0) < 0.06) or (p_idx % 2 == 0)
-                scroll_map[b_pre] = 0.84 if is_phrase_accent else 0.89
-                scroll_map[round(b_hit, 4)] = 1.26 if is_phrase_accent else 1.19
-                scroll_map[b_settle] = 1.00
-                # Cú nảy #SPEEDS rất thoáng (cách >= 6 beat để màn hình thở tự nhiên, tránh giật liên thanh)
+                scroll_map[b_pre] = 0.78 if is_phrase_accent else 0.84
+                scroll_map[round(b_hit, 4)] = 1.00
                 if b_hit - last_speed_pulse_b >= 6.0:
-                    speed_map[round(b_hit, 4)] = (1.14 if is_phrase_accent else 1.09, 0.0, 0)
-                    speed_map[round(b_hit + 0.0625, 4)] = (1.00, 0.26, 0)
+                    speed_map[b_pre] = (0.86 if is_phrase_accent else 0.90, 0.0, 0)
+                    speed_map[round(b_hit, 4)] = (1.00, 0.18, 0)
                     last_speed_pulse_b = b_hit
                 jump_pulses += 1
             elif kind == "JUMP_LIGHT":
-                # Cú nảy phụ nhẹ hơn rõ rệt ("tá" nhẹ -> chuẩn bị cho "BÙM!" hoặc nhấn giữa câu)
                 b_pre = round(max(0.0625, b_hit - 0.0625), 4)
-                b_settle = round(b_hit + 0.1875, 4)
-                scroll_map[b_pre] = 0.93
-                scroll_map[round(b_hit, 4)] = 1.13
-                scroll_map[b_settle] = 1.00
+                scroll_map[b_pre] = 0.88
+                scroll_map[round(b_hit, 4)] = 1.00
                 jump_pulses += 1
             else:
-                # Nhịp thở dẫn nhẹ trên các phách chính trong khuôn CADENCE_JUMP
-                b_settle = round(b_hit + 0.1875, 4)
-                scroll_map[round(b_hit, 4)] = 1.08
-                scroll_map[b_settle] = 1.00
+                b_pre = round(max(0.0625, b_hit - 0.0625), 4)
+                scroll_map[b_pre] = 0.92
+                scroll_map[round(b_hit, 4)] = 1.00
                 tap_pulses += 1
 
         if jump_pulses > 0 or tap_pulses > 0:
@@ -972,22 +1041,23 @@ class GimmickPlanner:
 
             if is_beginner_chart:
                 scroll_map[t1_beat] = 0.82
-                scroll_map[drop_beat] = 1.15
+                scroll_map[drop_beat] = 1.00
             elif is_midlow_chart:
                 scroll_map[t1_beat] = 0.72
-                scroll_map[drop_beat] = 1.24
+                scroll_map[drop_beat] = 1.00
             else:
-                scroll_map[t1_beat] = 0.55
-                # Từ S13+ & mức STANDARD trở lên: thêm cú Visual Freeze (SCROLL=0.000) ngắn 0.25 beat ngay trước Drop
+                scroll_map[t1_beat] = 0.58
+                # Visual Freeze (SCROLL=0.000) for 0.25 beat right before Drop, snapping cleanly back to 1.000
+                # (keeps max #SCROLLS == 1.000 so PumpSanity AV 650 stays crisp and never squishes!)
                 if lv in ("STANDARD", "HEAVY") and drop_beat >= 8.0 and (idx_d % 2 == 0):
                     freeze_b = round(drop_beat - 0.50, 4)
                     snap_b = round(drop_beat - 0.25, 4)
                     scroll_map[freeze_b] = 0.00
-                    scroll_map[snap_b] = 2.00
+                    scroll_map[snap_b] = 1.00
                     result.summary_messages.append(
-                        f"[FREEZE] M{m_drop:02d} (Beat {freeze_b:.2f}): Visual stop 0.00x -> snap 2.00x (0ms drift)"
+                        f"[FREEZE] M{m_drop:02d} (Beat {freeze_b:.2f}): Visual stop 0.00x -> snap 1.00x (AV-safe, 0ms drift)"
                     )
-                scroll_map[drop_beat] = 1.38
+                scroll_map[drop_beat] = 1.00
 
             if t_after < max_song_beat:
                 scroll_map[t_after] = 1.00
@@ -1002,20 +1072,18 @@ class GimmickPlanner:
             )
 
         # ------------------------------------------------------------------
-        # 3. #TICKCOUNTS: Đẩy combo 12-16 ticks/beat cho Long Hold >= 2.0 beat
+        # 3. #TICKCOUNTS: Hold thường giữ 1-2 tick/beat (tránh hồi máu quá nhiều),
+        #    chỉ đẩy combo 12-16 ticks/beat cho Long Hold >= 2.0 beat ở đoạn nghỉ / Breakdown
         # ------------------------------------------------------------------
-        tick_map: Dict[float, int] = {0.0: 4}
-        long_holds = cls._find_long_holds_from_measures(measures)
-        boosted_holds = 0
-        for hb, tb in long_holds:
-            dur = tb - hb
-            ticks = 16 if dur >= 3.5 else 12
-            tick_map[round(hb, 4)] = ticks
-            tick_map[round(tb + 0.0625, 4)] = 4
-            boosted_holds += 1
+        compact_ticks, base_tick_val, boosted_holds = cls._build_balanced_tickcounts(
+            measures=measures,
+            measure_roles=measure_roles,
+            slow_sections=slow_sections,
+            target_meter=target_meter,
+        )
         if boosted_holds > 0:
             result.summary_messages.append(
-                f"[TICKCOUNTS] Boosted combo tick rate (12-16 ticks/beat) on {boosted_holds} long holds"
+                f"[TICKCOUNTS] Normal holds={base_tick_val} tick/beat (balanced HP); boosted {boosted_holds} rest/breakdown long holds (4-6)."
             )
 
         # ------------------------------------------------------------------
@@ -1138,12 +1206,6 @@ class GimmickPlanner:
             f"{b:.6f}={sp:.6f}={dl:.6f}={u}" for b, (sp, dl, u) in sorted_speeds
         )
 
-        sorted_ticks = sorted(tick_map.items(), key=lambda x: x[0])
-        # Loại bỏ các mốc tickcount trùng giá trị liên tiếp cho file .ssc sạch sẽ
-        compact_ticks: List[Tuple[float, int]] = []
-        for b, t_val in sorted_ticks:
-            if not compact_ticks or compact_ticks[-1][1] != t_val:
-                compact_ticks.append((b, t_val))
         result.tickcounts_entries = compact_ticks
         timing_map.raw_tags["TICKCOUNTS"] = ",\n     ".join(
             f"{b:.6f}={t_val}" for b, t_val in compact_ticks
@@ -1180,7 +1242,7 @@ class GimmickPlanner:
             return measures
 
         mode = str(chart_mode or "single").lower().strip()
-        n_lanes = 10 if mode == "coop_x2" else 5
+        n_lanes = 10 if mode in ("coop_x2", "double") else (6 if mode == "halfdouble" else 5)
         zones = gimmick_result.note_effect_zones
 
         # Tìm dòng trống sạch gần nhất trong cửa sổ [target-1.0, target+0.25] cho mỗi Fake Decoy Wall
@@ -1257,9 +1319,9 @@ class GimmickPlanner:
                         toks = fake_row
                         fake_cnt += 4
                     else:
-                        # Single Fake Impact Wall 5 panel chuẩn Gargoyle S21 ({108}x5)
-                        toks = ["{108}"] * 5
-                        fake_cnt += 5
+                        # Single / Double / Half-Double Fake Impact Wall ({108} across all active lanes)
+                        toks = ["{108}"] * n_lanes
+                        fake_cnt += n_lanes
                     actual_fakes_applied.append((beat, 0.25))
                     out_rows.append("".join(toks))
                     continue

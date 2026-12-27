@@ -354,7 +354,7 @@ class HumanDancerSimulator:
                         )
                         row_issues.append(iss)
                         issues.append(iss)
-                    elif dt_ev < 0.135:
+                    elif dt_ev < 0.135 and not (target_meter >= 21 and opp_foot in state_before.active_holds.values() and dt_ev >= 0.065):
                         iss = DancerIssue(
                             beat=round(b, 4), time_sec=round(t_sec, 3), measure=m_idx,
                             severity="WARNING", code="FAST_JACK", player="P1",

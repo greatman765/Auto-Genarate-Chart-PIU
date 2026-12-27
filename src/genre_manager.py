@@ -694,11 +694,10 @@ class BPMBandPolicy:
             hold_sust_scale = 0.90
             badge = "HIGH_BOSS (176-208 BPM -> Forward 1/16 Streams + Bracket/Pivot Drill)"
         else:
-            # >= 209 BPM (HYPER_SPEED): 1/16 <= 70ms -> cấm 1/16 ở S8-S14 (0% trong 4.783 chart thật!), Verse về 1/8 Groove,
-            # cấm Twist trên 1/16, cấm Mini-Jack, hạ Bracket Drill/Stream về 1/8 + tăng Hold hồi sức chống spam quá sức!
+            # >= 209 BPM (HYPER_SPEED): 1/16 <= 70ms -> keep S8-S16/S17 Verses on crisp 1/8 groove so 650 AV stays readable
             nps_scale = 0.91 if m >= 21 else (0.89 if m >= 16 else 0.93)
-            allow_16_verse = (m >= 16)
-            allow_16_drop = (m >= 15)    # S8-S14 ở >=209 BPM hoàn toàn không rải 1/16 (1/8 đã đạt ~7.3 NPS!)
+            allow_16_verse = (m >= 18)
+            allow_16_drop = (m >= 17)
             warmup_delta = -1 if m >= 21 else (-2 if m >= 16 else -1)
             ramp_delta = -1 if m >= 21 else (-2 if m >= 15 else -1)
             twist_16_bias = 2.85

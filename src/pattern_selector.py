@@ -1616,6 +1616,50 @@ class PatternSelector:
                 if over_twist_cnt > 0:
                     score += 240.0 * over_twist_cnt
 
+                # 2a-ii. Natural opening / post-rest foot placement, post-open-jump anti-ambiguity, and high-speed hip-whip guard
+                first_ev_f = trace_events[0]
+                is_fresh_ps = (
+                    current_state.previous_event_beat < 0
+                    or (first_ev_f.time_sec - current_state.previous_event_time) >= 1.80
+                )
+                if is_fresh_ps:
+                    fl_f = set(first_ev_f.left_assigned)
+                    fr_f = set(first_ev_f.right_assigned)
+                    if fr_f and not fl_f and (fr_f & {0, 1}):
+                        score += 24.0
+                    elif fl_f and not fr_f and (fl_f & {3, 4}):
+                        score += 24.0
+                    if first_ev_f.orientation_after in ("LEFT_CROSS", "RIGHT_CROSS"):
+                        score += 18.0
+                elif prev_action == "BOTH" and prev_lanes and (2 not in prev_lanes):
+                    f_taps = set(first_ev_f.left_assigned) | set(first_ev_f.right_assigned)
+                    if f_taps == {2}:
+                        score += 5.0
+                    if first_ev_f.orientation_after in ("LEFT_CROSS", "RIGHT_CROSS"):
+                        score += 6.0
+                    elif len(f_taps) == 1 and first_ev_f.orientation_after == "FORWARD":
+                        score -= 2.5
+
+                if preferred_grid == "1/16" and len(trace_events) >= 3:
+                    _whip_3g = {(1, 4, 3), (3, 0, 1), (0, 3, 1), (4, 1, 3), (1, 4, 0), (3, 0, 4)}
+                    _wall_traps = {(3, 0, 1), (4, 0, 1), (3, 1, 0), (4, 1, 0), (0, 3, 4), (1, 3, 4), (0, 4, 3), (1, 4, 3)}
+                    sing_seq = []
+                    for c_ev in trace_events:
+                        act_lns = list(c_ev.left_assigned) + list(c_ev.right_assigned)
+                        if len(act_lns) == 1:
+                            sing_seq.append((act_lns[0], c_ev.time_sec, c_ev.orientation_after))
+                    for si in range(2, len(sing_seq)):
+                        dt_s = sing_seq[si][1] - sing_seq[si - 1][1]
+                        tri_s = (sing_seq[si - 2][0], sing_seq[si - 1][0], sing_seq[si][0])
+                        if 0.0 < dt_s < 0.145 and tri_s in _wall_traps:
+                            score += 18.0
+                        if 0.0 < dt_s < 0.105:
+                            if tri_s in _whip_3g:
+                                score += 16.0
+                            o_prev, o_cur = sing_seq[si - 1][2], sing_seq[si][2]
+                            if dt_s < 0.095 and ((o_prev == "LEFT_CROSS" and o_cur == "RIGHT_CROSS") or (o_prev == "RIGHT_CROSS" and o_cur == "LEFT_CROSS")):
+                                score += 12.0
+
             # 2b. THƯỞNG LUỒNG PHỔ BIẾN THEO MA TRẬN (tối đa ~12 điểm)
             log_probs: List[float] = []
             if trace_events:

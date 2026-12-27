@@ -30,10 +30,11 @@ class TestGimmickAndBrackets(unittest.TestCase):
         self.assertIn("SCROLLS", tm.raw_tags)
         # Đảm bảo tuyệt đối KHÔNG có STOPS để tránh lệch nhịp
         self.assertEqual(tm.raw_tags.get("STOPS", ""), "")
-        # Kiểm tra có mốc co nốt (<= 0.6x) và dãn nốt (>= 1.3x)
+        # Kiểm tra có mốc co nốt (<= 0.6x) rồi bật sạch về 1.00x (AV-safe, không vượt 1.0x làm hẹp AV 650!)
         ratios = [r for b, r in res.scrolls_entries]
         self.assertTrue(any(r <= 0.60 for r in ratios), "Phải có mốc co nốt / slow note!")
-        self.assertTrue(any(r >= 1.30 for r in ratios), "Phải có mốc bung tốc dãn nốt!")
+        self.assertTrue(any(abs(r - 1.0) < 1e-4 for r in ratios), "Phải bật sạch về 1.00x!")
+        self.assertLessEqual(max(ratios), 1.0001, "Không được vượt 1.00x làm PumpSanity bóp hẹp AV!")
 
     def test_visual_scroll_gimmick_with_list_input(self):
         """Kiểm tra truyền dữ liệu measure_drives và measure_rms dạng list (như trong GUI)."""
@@ -152,7 +153,7 @@ class TestGimmickAndBrackets(unittest.TestCase):
         self.assertEqual(tm.raw_tags.get("STOPS", ""), "", "Tuyệt đối không dùng #STOPS gây lệch nhạc!")
         self.assertGreater(len(res.speeds_entries), 1, "Phải sinh mốc #SPEEDS mượt!")
         self.assertTrue(any(r == 0.0 for _, r in res.scrolls_entries), "Mức STANDARD/HEAVY phải có Visual Freeze (0.00x)!")
-        self.assertTrue(any(t >= 12 for _, t in res.tickcounts_entries), "Phải tăng #TICKCOUNTS cho Long Hold >= 2 beat!")
+        self.assertTrue(any(4 <= t <= 6 for _, t in res.tickcounts_entries), "Phải tăng nhẹ #TICKCOUNTS (4-6) cho Long Hold >= 2.5 beat ở Breakdown!")
         self.assertGreater(res.vanish_notes_applied, 0, "Phải có nốt Vanish ({102}/{202})!")
         self.assertGreater(res.appear_notes_applied, 0, "Phải có nốt Appear/Sudden ({101})!")
         self.assertGreater(res.fake_notes_applied, 0, "Mức HEAVY phải chèn được Fake Decoy Wall ({108})!")
@@ -172,6 +173,64 @@ class TestGimmickAndBrackets(unittest.TestCase):
             self.assertIn("#ATTACKS:TIME=", txt)
             self.assertIn("{102}", txt)
             self.assertIn("{108}{108}{108}{108}{108}", txt)
+
+    def test_tickcounts_only_boost_rest_holds_not_normal_gameplay_holds(self):
+        """Normal CLIMAX/WARMUP/intro walk holds stay at 1-2 ticks/beat; BREAKDOWN/REST long holds boost moderately to 4-6."""
+        tm = PiecewiseTimingMap(offset=0.0, bpms=[(0.0, 212.0)])
+        total_measures = 24
+        roles = [
+            "WARMUP" if m < 6 else ("BREAKDOWN" if 8 <= m <= 11 else ("CLIMAX" if 12 <= m <= 19 else "RAMP"))
+            for m in range(total_measures)
+        ]
+        drives = [0.25 if (m < 6 or 8 <= m <= 11) else 0.85 for m in range(total_measures)]
+        rms = [0.20 if (m < 6 or 8 <= m <= 11) else 0.75 for m in range(total_measures)]
+        measures = [["00000"] * 16 for _ in range(total_measures)]
+        # Intro walking holds at M04 (beats 16..18, 18..20) must NEVER trigger high tickcounts
+        measures[4][0] = "00200"
+        measures[4][8] = "02300"
+        measures[5][0] = "03000"
+        # Rest/Breakdown single long hold at M09 (beat 36.0 -> 39.0, dur=3.0)
+        measures[9][0] = "00200"
+        measures[9][12] = "00300"
+        # Normal Climax long hold at M14 (beat 56.0 -> 59.0, dur=3.0)
+        measures[14][0] = "00200"
+        measures[14][12] = "00300"
+
+        res = GimmickPlanner.plan_andamiro_gimmicks(
+            timing_map=tm,
+            total_measures=total_measures,
+            measure_drives=drives,
+            measure_rms=rms,
+            measure_roles=roles,
+            measures=measures,
+            gimmick_level="STANDARD",
+            chart_mode="double",
+            target_meter=16,
+        )
+        tmap = dict(res.tickcounts_entries)
+        self.assertEqual(tmap.get(0.0), 2, "D16 base tickcount must be 2 ticks/beat")
+        self.assertNotIn(16.0, tmap, "Intro/WARMUP walking holds must NOT be boosted")
+        self.assertIn(tmap.get(36.0, 0), (4, 6), "Breakdown/rest long hold must boost moderately to 4-6 ticks/beat")
+        self.assertTrue(all(t <= 6 for _, t in res.tickcounts_entries), f"Tickcount too high: {res.tickcounts_entries}")
+        self.assertNotIn(56.0, tmap, "Normal CLIMAX hold must NOT be boosted")
+
+    def test_andamiro_gimmicks_preserve_pump_av_max_one(self):
+        """All #SCROLLS and #SPEEDS in LIGHT/STANDARD/HEAVY/BEAT_PULSE must stay <= 1.000 so PumpSanity 650 AV never squishes."""
+        for lv in ("LIGHT", "STANDARD", "HEAVY", "BEAT_PULSE"):
+            tm = PiecewiseTimingMap(offset=0.0, bpms=[(0.0, 160.0)])
+            total_m = 24
+            roles = ["WARMUP"] * 4 + ["RAMP"] * 4 + ["PRE_DROP"] * 2 + ["CLIMAX"] * 10 + ["ENDING"] * 4
+            drives = [0.40] * 4 + [0.60] * 4 + [0.78] * 2 + [0.88] * 10 + [0.35] * 4
+            rms = [0.35] * 4 + [0.55] * 4 + [0.75] * 2 + [0.85] * 10 + [0.30] * 4
+            measures = [["10001"] + ["00000"] * 3 + ["00100"] + ["00000"] * 11 for _ in range(total_m)]
+            res = GimmickPlanner.plan_andamiro_gimmicks(
+                timing_map=tm, total_measures=total_m, measure_drives=drives, measure_rms=rms,
+                measure_roles=roles, measures=measures, gimmick_level=lv, chart_mode="single", target_meter=18,
+            )
+            max_sc = max((r for _, r in res.scrolls_entries), default=1.0)
+            max_sp = max((sp for _, sp, _, _ in res.speeds_entries), default=1.0)
+            self.assertLessEqual(max_sc, 1.0001, f"{lv} max #SCROLLS={max_sc} > 1.0 shrinks PumpSanity AV")
+            self.assertLessEqual(max_sp, 1.0001, f"{lv} max #SPEEDS={max_sp} > 1.0 shrinks PumpSanity AV")
 
 
 if __name__ == "__main__":

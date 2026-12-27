@@ -323,6 +323,10 @@ class AudioAnalyzer:
         except Exception:
             pass
 
+        # PumpSanity/FMOD MP3 decoder retains ~28.5ms LAME priming delay stripped by libsndfile/librosa
+        if audio_path and os.path.splitext(str(audio_path))[1].lower() == ".mp3":
+            best_shift += 0.0285
+
         # Giữ best_shift nằm gọn trong [0, beat_dur) -> #OFFSET = -best_shift (beat 0 tại t = +best_shift)
         best_shift = best_shift % beat_dur
         best_offset = -best_shift
